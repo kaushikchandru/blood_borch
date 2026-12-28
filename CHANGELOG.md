@@ -18,3 +18,4 @@
 - End JSON responses with a newline.
 - Add `borch --version`.
 - Add CI, issue templates, and path-safety tests.
+- Rewrite the README as Blood Borch, with setup guidance, keywords, and comparison tables.

@@ -1,28 +1,55 @@
-# borch
+# Blood Borch
 
-**The AI development orchestrator for [Blood](https://blood-lang.org/).** borch helps developers and coding agents understand a Blood codebase, plan focused changes, discover existing APIs, and verify work before calling it complete.
+**Blood Borch (`borch`) is the AI development orchestrator for the [Blood programming language](https://blood-lang.org/).** It helps developers and coding agents set up a Blood project, understand the codebase, find existing APIs, plan focused changes, and verify work before calling it done.
 
-borch is provider-independent. It does not call an AI model. Any agent that can run CLI commands can use it.
+Blood Borch runs locally. It does not call an AI model, so you can use it with Cursor, Claude, ChatGPT, Copilot, or any agent that can run terminal commands.
 
-Current version: **0.1.0**. Built and tested with **Blood 0.0.25** on macOS arm64.
+Current version: **0.1.0**. Built for **Blood 0.0.25**.
 
-> Blood is still pre-alpha. Treat borch 0.1.0 as an early public preview, and pin the Blood toolchain version declared in `package.blood`.
+> Blood is still pre-alpha. Treat Blood Borch 0.1.0 as an early public preview, and keep the Blood toolchain pinned to the version in `package.blood`.
 
-## Why borch
+**Keywords:** Blood language, Blood programming language, Blood Borch, borch, Blood CLI, Blood project setup, Blood AI agent, Blood coding agent, Blood orchestrator, Blood developer tools, Blood CI, Cursor Blood, agent workflow, token-efficient coding.
 
-Coding agents can lose context, make broad edits, invent APIs, or report success without running the right checks. borch gives them a repeatable local workflow:
+## Why use Blood Borch?
 
-- compact Blood-specific project context and API discovery
-- small tasks with explicit files, dependencies, and test proofs
-- one active task at a time
-- compiler, lint, project-test, and task-proof verification
-- reusable project rules, editor settings, and CI templates
+Blood is new, so agents often guess syntax, miss standard-library functions, edit too many files, or report success without running the right checks. Blood Borch gives every Blood project the same short workflow:
+
+1. Set up a clean Blood workspace with yes/no questions.
+2. Ask for a compact project summary instead of reading whole folders.
+3. Search existing Blood, project, and package APIs before writing helpers.
+4. Split larger work into small tasks with files, tests, and checks.
+5. Accept a change only after compiler, lint, and test verification.
+
+That makes Blood projects easier to start, easier to review, and easier for an AI coding agent to finish correctly.
+
+## Without Blood Borch vs with Blood Borch
+
+| Situation | Without Blood Borch | With Blood Borch |
+| --- | --- | --- |
+| Starting a Blood project | Create folders, tests, editor settings, and CI by hand | `borch setup` creates the layout and optional plugins |
+| Understanding a repo | Read many files and guides | `borch context` returns a compact project map |
+| Finding an API | Search docs or invent a helper | `borch find` searches project, `std`, and package signatures |
+| Checking agent work | Hope the agent ran the right commands | `borch check` and `borch done` require real verification |
+| Larger features | One broad edit with mixed results | One active task at a time, with a named test proof |
+| Token use | Agents reread long files and compiler JSON | Short context, find, and check output |
+| Editor and CI | Assemble settings and workflows yourself | Optional editor, rules, and GitHub Actions plugins |
+
+## What you get
+
+- A Blood workspace with `apps/`, `packages/core`, unit tests, and integration tests
+- Compact context for developers and AI agents
+- API search across the project, Blood standard library, and packages
+- A task plan that keeps one change in focus
+- Compiler, lint, convention, and test checks in one command
+- An error view that points to the exact file, line, and column
+- Naming rules, editor settings, performance checks, and CI templates
+- A JSON interface for Cursor and other coding agents
 
 ## Requirements
 
-- macOS 15+ on Apple Silicon, or another platform supported by Blood 0.0.25
+- A platform supported by Blood 0.0.25, such as macOS 15+ on Apple Silicon
 - Clang 16 or later
-- Blood 0.0.25 on `PATH`, or installed later by `borch setup`
+- Blood 0.0.25 on `PATH`, or let `borch setup` install it
 - `curl` if the installer needs to fetch Blood
 
 Install Blood from the [official 0.0.25 release](https://github.com/anomalyco/blood/releases/tag/v0.0.25) if you prefer to install it yourself:
@@ -36,9 +63,7 @@ blood --version
 
 Review downloaded installers before running them.
 
-## Install
-
-Clone this repository, then build from source:
+## Install Blood Borch
 
 ```sh
 git clone https://github.com/kaushikchandru/blood_borch.git
@@ -46,9 +71,7 @@ cd blood_borch
 sh scripts/install.sh
 ```
 
-The installer builds `borch` with the Blood version pinned in `package.blood` and writes the binary to `~/.local/bin/borch`, or `$PREFIX/bin/borch` if `PREFIX` is set. Add `~/.local/bin` to `PATH` if needed.
-
-Confirm the install:
+The installer builds `borch` and writes it to `~/.local/bin/borch`, or `$PREFIX/bin/borch` if `PREFIX` is set. Add `~/.local/bin` to `PATH` if needed.
 
 ```sh
 borch --version
@@ -56,20 +79,18 @@ borch help
 borch doctor
 ```
 
-## Set up a project
+## Set up a Blood project
 
 ```sh
 borch setup my-app          # answer yes/no questions
 borch setup my-app --yes    # accept every default
 ```
 
-Run the same command inside an existing Blood project to add plugins there. Existing files are kept.
+Run the same command inside an existing Blood project to add plugins there. Existing files are kept. Generated files are written as readable `0644` files, and scripts are written as `0755`.
 
-A fresh setup creates a workspace with `apps/` and `packages/core`, unit and integration tests, and any plugins you accept. Inside a project, `.borch/run` is a project-local launcher.
+Inside a project, `.borch/run` is a project-local launcher.
 
-## Everyday commands
-
-Start with project discovery:
+## Everyday Blood workflow
 
 ```sh
 borch status
@@ -80,8 +101,8 @@ borch check
 
 | Command | Purpose |
 | --- | --- |
-| `borch setup [DIR] [--yes]` | Create or extend a project with yes/no plugin questions |
-| `borch doctor [--json]` | Diagnose Blood, the skill files, and the current project |
+| `borch setup [DIR] [--yes]` | Create or extend a Blood project |
+| `borch doctor [--json]` | Diagnose Blood, skill files, and the current project |
 | `borch status [--json]` | List installed plugins |
 | `borch context [FILE] [--budget N] [--json]` | Compact project or file summary |
 | `borch find WORD... [--limit N]` | Search project, standard library, and package APIs |
@@ -95,12 +116,10 @@ borch check
 | `borch verify [TASK_ID] [--json]` | Check the active task without completing it |
 | `borch done [--force] [--json]` | Verify and complete the active task |
 | `borch retry [TASK_ID] [--json]` | Reopen blocked tasks |
-| `borch --version` | Print the borch version |
+| `borch --version` | Print the Blood Borch version |
 | `borch capabilities --json` | Discover the agent protocol |
 
-## Plan a multi-step change
-
-Declare the files each task is expected to change, including test files:
+## Plan a multi-step Blood change
 
 ```sh
 borch plan "add a price calculator"
@@ -119,50 +138,38 @@ borch done
 borch plan
 ```
 
-Use `--no-test` only for changes that do not alter behavior. `--file` paths must be project-relative. Parent traversal, absolute paths, symlink escapes, and paths whose parent directory does not yet exist are rejected.
+Use `--no-test` only for changes that do not alter behavior. `--file` paths must stay inside the project. A task is blocked after three failed `borch done` attempts. Ask the user before reopening blocked work with `borch retry`.
 
-When file paths are declared, borch checks that at least one of those files changed during the task. Tasks without `--file` fall back to a whole-project change check.
+## Use Blood Borch with Cursor or another coding agent
 
-A task is blocked after three failed `borch done` attempts. Ask the user before reopening blocked work with `borch retry`.
-
-## JSON agent interface
-
-Commands intended for agent integration support `--json`. JSON mode writes one JSON document to stdout. Failures return a JSON error object. Exit codes stay meaningful:
-
-- `0` success
-- `1` a workflow or check did not pass
-- `2` a command or environment error
+Agents can call the same CLI and add `--json` for machine-readable output:
 
 ```sh
 borch capabilities --json
 borch doctor --json
 borch status --json
-borch plan --json
-borch task "implement price calculation" --test "price calculation multiplies quantity" --file src/price.blood --json
+borch context --budget 800 --json
 borch next --json
-borch inspect 1 --json
 borch verify --json
 borch done --json
-borch retry 1 --json
-borch context --budget 800 --json
 ```
 
-The machine-readable command set is `capabilities`, `doctor`, `status`, `plan`, `task`, `next`, `inspect`, `context`, `verify`, `done`, and `retry`. `capabilities` works outside a project. `doctor` can diagnose the Blood installation even when the current directory is not a Blood project.
+JSON responses end with a newline. Exit code `0` means success, `1` means a check did not pass, and `2` means a command or environment error.
 
-Successful responses use `success`, `command`, and `data`. Failures use `success`, the attempted `command`, `exit_code`, and `error`.
-
-See [docs/agent-protocol.md](docs/agent-protocol.md) for the response contract. The reusable Blood development skill is in [skills/blood-development/SKILL.md](skills/blood-development/SKILL.md). An MCP adapter can be added later on top of this CLI contract.
+See [docs/agent-protocol.md](docs/agent-protocol.md) and [skills/blood-development/SKILL.md](skills/blood-development/SKILL.md).
 
 ## Plugins
 
-- `structure`: workspace with `apps/` and `packages/core`, plus unit and integration tests
-- `editor`: Blood syntax highlighting for Cursor, VS Code, Windsurf, or VSCodium
-- `naming`: naming and test conventions, enforced by `borch check`
-- `context`: a compact project summary for agents
-- `errors`: an error view that points to the exact line and column
-- `perf`: a benchmark, an allocation budget test, and a performance report
-- `rules`: agent rules in `AGENTS.md`, `CLAUDE.md`, and `.cursor/rules/blood.mdc`
-- `deploy`: GitHub Actions CI, release, and SSH deployment templates
+| Plugin | What it adds |
+| --- | --- |
+| `structure` | Workspace layout, unit tests, and integration tests |
+| `editor` | Blood highlighting for Cursor, VS Code, Windsurf, or VSCodium |
+| `naming` | Naming and test conventions used by `borch check` |
+| `context` | Compact project summary for agents |
+| `errors` | Error view with file, line, and column |
+| `perf` | Benchmark, allocation budget test, and performance report |
+| `rules` | `AGENTS.md`, `CLAUDE.md`, and Cursor rules |
+| `deploy` | GitHub Actions CI, release, and SSH deployment templates |
 
 Review generated CI and deployment scripts before using them with production credentials.
 
@@ -177,10 +184,10 @@ blood build -o dist/borch
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).
 
-## Security notes
+## Security
 
-borch runs local toolchain commands and reads or writes project files. Treat plans and project configuration as untrusted input. Generated deploy workflows can use SSH secrets; enable them only after reviewing the scripts.
+Blood Borch runs local toolchain commands and reads or writes project files. Treat plans and project configuration as untrusted input. Generated deploy workflows can use SSH secrets; enable them only after reviewing the scripts.
 
 ## License
 
-borch is released under the [MIT License](LICENSE).
+Blood Borch is released under the [MIT License](LICENSE).
