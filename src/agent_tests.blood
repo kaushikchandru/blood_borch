@@ -61,3 +61,7 @@ test "agent retry response reports reopened tasks" {
     assert response.data.reopened == 1
     assert response.data.task_id == 4
 }
+
+test "version text includes the borch release" {
+    assert version_text() == "borch 0.1.0"
+}

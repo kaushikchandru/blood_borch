@@ -34,3 +34,33 @@ test "copy_hints flags clones in loops" {
     let got = copy_hints("a.blood", "for x in xs {\n    let y = x.clone()\n}\nlet z = w.clone()\n")
     assert got.len() == 1
 }
+
+test "write creates world-readable files" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.test.TempDir.new_in("/tmp", "borch-write")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("note.txt")?
+        write(path, "ok\n")?
+        let st = std.sys.Fs.stat(path)?
+        assert (st.mode & 0o777) == 0o644
+    }
+}
+
+test "safe_project_path rejects escapes and accepts project files" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.test.TempDir.new_in("/tmp", "borch-path")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        mkdir(tmp.join("src")?)?
+        write(tmp.join("src/ok.blood")?, "namespace demo\n")?
+        assert safe_project_path(root, "src/ok.blood")
+        assert safe_project_path(root, "src/new.blood")
+        assert !safe_project_path(root, "")
+        assert !safe_project_path(root, "../secret.blood")
+        assert !safe_project_path(root, "/etc/passwd")
+        assert !safe_project_path(root, "src/../../secret.blood")
+        assert !safe_project_path(root, "missing/new.blood")
+        std.sys.Fs.symlink("/tmp", tmp.join("src/escape")?)?
+        assert !safe_project_path(root, "src/escape")
+    }
+}

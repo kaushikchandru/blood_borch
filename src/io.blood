@@ -29,6 +29,11 @@ pub fn emit(s: str) needs { std.sys.Stdio } {
     }
 }
 
+/// Writes one JSON document followed by a newline.
+pub fn emit_json(s: str) needs { std.sys.Stdio } {
+    if s.ends_with("\n") { emit(s) } else { emit("$s\n") }
+}
+
 pub fn warn(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 
 pub fn join(a: str, b: str) -> str { std.path.join(a, b) }
@@ -55,12 +60,24 @@ pub fn mkdir(path: str) needs { std.sys.Fs } fails { Fail } {
     }
 }
 
+/// Sets Unix permission bits. `mode` is an octal value such as `0o644`.
+pub fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { Fail } {
+    let fd = std.sys.Fs.open(path, .ReadWrite) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot open $path: ${kind.message()}" }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot set permissions on $path: ${kind.message()}" }
+    }
+}
+
 pub fn write(path: str, text: str) needs { std.sys.Fs } fails { Fail } {
     let dir = std.path.parent(path) ?? ""
     if !dir.is_empty() && !exists(dir) { mkdir(dir)? }
     std.sys.write_text(path, text) catch {
         std.sys.IoError { kind } => fail Fail { msg: "cannot write $path: ${kind.message()}" }
     }
+    set_mode(path, 0o644)?
 }
 
 pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { Fail } {
@@ -109,9 +126,8 @@ pub fn run_live(prog: str, args: Vec<str>, cwd: str) -> u64 needs { std.sys.Proc
     exit_code(o.status)
 }
 
-pub fn executable(path: str) needs { std.sys.Process } fails { Fail } {
-    let r = run("chmod", ["+x", path.clone()], ".")?
-    if !r.ok() { fail Fail { msg: "cannot make $path executable: ${r.err.trim()}" } }
+pub fn executable(path: str) needs { std.sys.Fs } fails { Fail } {
+    set_mode(path, 0o755)?
 }
 
 /// Lists entries of `dir`, sorted by name.

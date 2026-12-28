@@ -18,7 +18,7 @@ pub fn Writer.put(mut w: Writer, rel: str, template: str) needs { std.sys.Fs } f
     w.written.push(rel.clone())
 }
 
-pub fn Writer.script(mut w: Writer, rel: str, template: str) needs { std.sys.Fs, std.sys.Process } fails { Fail } {
+pub fn Writer.script(mut w: Writer, rel: str, template: str) needs { std.sys.Fs } fails { Fail } {
     let path = join(w.root, rel)
     if exists(path) {
         w.kept.push(rel.clone())

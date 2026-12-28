@@ -4,10 +4,11 @@ The JSON interface lets coding agents use borch without parsing human-readable t
 
 ## Invocation
 
-Append `--json` to a supported command. JSON is written to stdout. Errors are written as JSON to stdout when `--json` is present; process exit codes remain authoritative.
+Append `--json` to a supported command. JSON is written to stdout as one document followed by a newline. Errors are written as JSON to stdout when `--json` is present; process exit codes remain authoritative.
 
 Supported in protocol revision 0.1:
 
+- `borch --version --json` (works outside a project)
 - `borch capabilities --json` (works outside a project)
 - `borch doctor --json` (checks the toolchain outside a project and reports project availability)
 - `borch status --json`

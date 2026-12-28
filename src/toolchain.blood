@@ -3,6 +3,9 @@ namespace borch
 /// The Blood release this orchestrator was built and tested with.
 pub const BLOOD_VERSION: str = "0.0.25"
 
+/// The borch release reported by `borch --version`.
+pub const BORCH_VERSION: str = "0.1.0"
+
 pub struct Toolchain {
     pub blood: str
     pub version: str

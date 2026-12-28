@@ -19,9 +19,12 @@ pub fn usage() -> str {
   borch errors [--limit N]            show errors at their place in the code
   borch perf [--bench]                performance report
   borch status [--json]               list installed plugins
+  borch --version                     print the borch version
   add --json to supported commands for machine-readable output
 "#
 }
+
+pub fn version_text() -> str { "borch ${BORCH_VERSION}" }
 
 /// Runs every verification step and reports the result. With `mid_plan`, code that
 /// nothing calls yet is noted instead of refused, since a later task may use it.
@@ -78,6 +81,7 @@ pub struct Args {
     pub force: bool = false
     pub no_test: bool = false
     pub json: bool = false
+    pub version: bool = false
     pub proof: str = ""
     pub files: Vec<str> = []
     pub after: Vec<u64> = []
@@ -97,6 +101,8 @@ pub fn parse_args(raw: Vec<str>) -> Args fails { Fail } {
             "--force" => a.force = true
             "--no-test" => a.no_test = true
             "--json" => a.json = true
+            "--version" => a.version = true
+            "-V" => a.version = true
             "--test" => {
                 i += 1
                 if i >= raw.len() || raw[i].trim().is_empty() { fail Fail { msg: "--test needs a test title" } }
@@ -149,12 +155,20 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
         emit(usage())
         return 0
     }
+    if a.version || cmd == "version" || cmd == "-V" {
+        if a.json {
+            emit_json(std.json.encode(AgentTextResponse { success: true, command: "version", data: AgentTextData { text: version_text() } }))
+        } else {
+            say(version_text())
+        }
+        return 0
+    }
     if cmd == "setup" { return setup(first, a.yes)? }
     // Capability discovery is intentionally project-independent so an agent can
     // discover borch before entering or creating a Blood workspace.
     if cmd == "capabilities" {
         if !a.json { fail Fail { msg: "capabilities requires --json" } }
-        emit(agent_capabilities())
+        emit_json(agent_capabilities())
         return 0
     }
     let known = ["plan", "task", "next", "inspect", "doctor", "done", "verify", "retry", "context", "find", "check", "errors", "perf", "status"]
@@ -166,7 +180,7 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
         let root = find_root(absolute(".")?)
         if root.is_empty() {
             if a.json {
-                emit(agent_doctor_environment(t, "", false))
+                emit_json(agent_doctor_environment(t, "", false))
             } else {
                 say("Blood: ${t.version} (${t.blood})")
                 say("Blood skill: ${if t.skill.is_empty() { "not found" } else { t.skill }}")
@@ -175,7 +189,7 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
             return 0
         }
         let p = load_project(root, t.version)?
-        if a.json { emit(agent_doctor(p, t)) }
+        if a.json { emit_json(agent_doctor(p, t)) }
         else {
             say("project: ${p.m.name}")
             say("root: ${p.root}")
@@ -192,10 +206,10 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
         "plan" => {
             if rest.is_empty() {
                 let plan = load_plan(p)?
-                if a.json { emit(agent_plan(plan)) } else { emit(plan.render()) }
+                if a.json { emit_json(agent_plan(plan)) } else { emit(plan.render()) }
             } else {
                 start_plan(p, std.text.join(rest, " "), a.force)?
-                if a.json { emit(std.json.encode(AgentTextResponse { success: true, command: "plan", data: AgentTextData { text: "plan started" } })) }
+                if a.json { emit_json(std.json.encode(AgentTextResponse { success: true, command: "plan", data: AgentTextData { text: "plan started" } })) }
                 else { say("plan started; add tasks with `borch task` then run `borch next`") }
             }
             0
@@ -214,14 +228,14 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
             let id = plan.add(std.text.join(rest, " "), a.proof, a.files, a.after)?
             save_plan(p, plan)?
             if a.json {
-                emit(std.json.encode(AgentTaskAddedResponse { success: true, command: "task", data: AgentTaskAddedData { task_id: id } }))
+                emit_json(std.json.encode(AgentTaskAddedResponse { success: true, command: "task", data: AgentTaskAddedData { task_id: id } }))
             } else { say("added task $id") }
             0
         }
         "next" => {
             let plan = load_plan(p)?
             if a.json {
-                emit(agent_next(p, mut plan)?)
+                emit_json(agent_next(p, mut plan)?)
                 0
             } else {
                 show_next(p, mut plan, t.version, a.budget)?
@@ -232,7 +246,7 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
             let plan = load_plan(p)?
             let id = num(first)
             let .Some(i) = task_index(plan, id) else { fail Fail { msg: "no task with ID $id" } }
-            if a.json { emit(agent_task(plan, i, "inspect")) }
+            if a.json { emit_json(agent_task(plan, i, "inspect")) }
             else { emit("${plan.render()}\n${plan.tasks[i].title}\nrequired test: ${plan.tasks[i].proof}\nfiles: ${std.text.join(plan.tasks[i].files, ", ")}\n") }
             0
         }
@@ -248,7 +262,7 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
             }
             if plan.tasks[i].state != .Active { fail Fail { msg: "task $id is not active" } }
             let passed = verify_task(p, t, plan.tasks[i], plan.remaining() > 1, a.json)?
-            if a.json { emit(agent_verify("verify", plan.tasks[i].id, passed, false, if passed { "verification passed; task remains active" } else { "verification failed; task remains active" })) }
+            if a.json { emit_json(agent_verify("verify", plan.tasks[i].id, passed, false, if passed { "verification passed; task remains active" } else { "verification failed; task remains active" })) }
             else if passed { say("verification passed; task remains active") } else { say("verification failed; task remains active") }
             if passed { 0 } else { 1 }
         }
@@ -265,13 +279,13 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
                 if !passed {
                     plan.record_failure(i)
                     save_plan(p, plan)?
-                    emit(agent_verify("done", plan.tasks[i].id, false, false, "verification failed; task remains active or is blocked after the retry limit"))
+                    emit_json(agent_verify("done", plan.tasks[i].id, false, false, "verification failed; task remains active or is blocked after the retry limit"))
                     return 1
                 }
                 let id = plan.tasks[i].id
                 plan.tasks[i].state = .Done
                 save_plan(p, plan)?
-                emit(agent_verify("done", id, true, true, "task completed and saved; request the next task with borch next --json"))
+                emit_json(agent_verify("done", id, true, true, "task completed and saved; request the next task with borch next --json"))
                 0
             }
         }
@@ -280,7 +294,7 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
             let id = if first.is_empty() { 0 } else if is_digits(first) { num(first) } else { fail Fail { msg: "usage: borch retry [TASK_ID] [--json]" } }
             if id > 0 && task_index(plan, id) is .None { fail Fail { msg: "no task with ID $id" } }
             let reopened = retry_blocked(p, mut plan, id)?
-            if a.json { emit(agent_retry(reopened, id)) }
+            if a.json { emit_json(agent_retry(reopened, id)) }
             else { say("$reopened task(s) reopened; run `borch next`") }
             0
         }
@@ -290,7 +304,7 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
             if !file.is_empty() && !exists(p.path(file)) { fail Fail { msg: "no such file $file" } }
             let text = build_context(p, t.version, file, a.budget)
             if file.is_empty() && p.has("context") { write(p.path(".borch/context.md"), build_context(p, t.version, "", 1200))? }
-            if a.json { emit(agent_context(text)) } else { emit(text) }
+            if a.json { emit_json(agent_context(text)) } else { emit(text) }
             0
         }
         "find" => {
@@ -305,7 +319,7 @@ pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
             0
         }
         _ => {
-            if a.json { emit(agent_status(p, t)) }
+            if a.json { emit_json(agent_status(p, t)) }
             else {
                 say("${p.m.name} (blood ${t.version})")
                 for pl in catalog() {
@@ -327,7 +341,7 @@ pub fn main() -> u8 needs { Io } {
     } catch {
         Fail { msg } => {
             if json {
-                emit(agent_error(msg, command))
+                emit_json(agent_error(msg, command))
             } else {
                 warn("borch: $msg")
             }

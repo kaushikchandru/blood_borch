@@ -5,8 +5,8 @@ Thanks for helping improve borch.
 ## Development setup
 
 - Install the Blood toolchain version declared in `package.blood`.
-- Clone the repository and work from its root.
-- Run `blood check`, `blood lint`, and `blood test` before opening a pull request.
+- Clone `https://github.com/kaushikchandru/blood_borch.git` and work from its root.
+- Run `blood check --all-errors`, `blood lint`, and `blood test` before opening a pull request.
 
 ## Pull requests
 

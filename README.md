@@ -51,6 +51,7 @@ The installer builds `borch` with the Blood version pinned in `package.blood` an
 Confirm the install:
 
 ```sh
+borch --version
 borch help
 borch doctor
 ```
@@ -94,6 +95,7 @@ borch check
 | `borch verify [TASK_ID] [--json]` | Check the active task without completing it |
 | `borch done [--force] [--json]` | Verify and complete the active task |
 | `borch retry [TASK_ID] [--json]` | Reopen blocked tasks |
+| `borch --version` | Print the borch version |
 | `borch capabilities --json` | Discover the agent protocol |
 
 ## Plan a multi-step change
