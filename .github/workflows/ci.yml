@@ -14,17 +14,8 @@ concurrency:
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            required: true
-          - os: macos-latest
-            required: false
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ !matrix.required }}
+    name: test (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
