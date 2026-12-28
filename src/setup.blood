@@ -1,0 +1,231 @@
+namespace borch
+
+/// Writes project files and never overwrites files the user already has.
+pub struct Writer {
+    pub root: str
+    pub vars: Vec<(str, str)>
+    pub written: Vec<str> = []
+    pub kept: Vec<str> = []
+}
+
+pub fn Writer.put(mut w: Writer, rel: str, template: str) needs { std.sys.Fs } fails { Fail } {
+    let path = join(w.root, rel)
+    if exists(path) {
+        w.kept.push(rel.clone())
+        return
+    }
+    write(path, fill(template, w.vars))?
+    w.written.push(rel.clone())
+}
+
+pub fn Writer.script(mut w: Writer, rel: str, template: str) needs { std.sys.Fs, std.sys.Process } fails { Fail } {
+    let path = join(w.root, rel)
+    if exists(path) {
+        w.kept.push(rel.clone())
+        return
+    }
+    w.put(rel, template)?
+    executable(path)?
+}
+
+pub fn Writer.refresh(mut w: Writer, rel: str, text: str) needs { std.sys.Fs } fails { Fail } {
+    write(join(w.root, rel), text)?
+    w.written.push(rel.clone())
+}
+
+pub fn is_empty_dir(dir: str) -> bool needs { std.sys.Fs } {
+    for e in entries(dir) {
+        if e.name != ".DS_Store" && e.name != ".git" { return false }
+    }
+    true
+}
+
+/// Picks the folder to set up.
+pub fn choose_target(mut p: Prompt, arg: str) -> str needs { Io } fails { Fail } {
+    if !arg.is_empty() {
+        if !exists(arg) { mkdir(arg)? }
+        let dir = absolute(arg)?
+        if !is_blood_root(dir) && !is_empty_dir(dir) { fail Fail { msg: "$dir is not empty and is not a Blood project" } }
+        return dir
+    }
+    let here = absolute(".")?
+    let root = find_root(here)
+    if !root.is_empty() { return root }
+    if is_empty_dir(here) { return here }
+    let child = join(here, "blood-app")
+    if exists(child) && !is_blood_root(child) && !is_empty_dir(child) {
+        fail Fail { msg: "this folder is not empty; run `borch setup NEW_FOLDER`" }
+    }
+    if !p.ask("This folder is not empty. Set up the project in ./blood-app?", true)? {
+        fail Fail { msg: "setup cancelled; run `borch setup NEW_FOLDER`" }
+    }
+    mkdir(child)?
+    child
+}
+
+pub fn ensure_blood(mut p: Prompt, root: str) -> Toolchain needs { Io } fails { Fail } {
+    if find_blood().is_empty() {
+        if !p.ask("Blood is not installed. Install Blood $BLOOD_VERSION?", true)? {
+            fail Fail { msg: "Blood is required to set up a project" }
+        }
+        install_blood()?
+    }
+    let t = load_toolchain(root)?
+    if t.version != BLOOD_VERSION {
+        warn("Blood ${t.version} is installed; borch was tested with $BLOOD_VERSION.")
+    }
+    t
+}
+
+pub fn scaffold(mut w: Writer, name: str) needs { std.sys.Fs } fails { Fail } {
+    w.put("workspace.blood", tpl_workspace())?
+    w.put("packages/core/package.blood", tpl_core_package())?
+    w.put("packages/core/src/greeting.blood", tpl_core_source())?
+    w.put("packages/core/src/greeting_tests.blood", tpl_core_tests())?
+    let app = "apps/$name"
+    w.put("$app/package.blood", tpl_app_package())?
+    w.put("$app/src/main.blood", tpl_app_source())?
+    w.put("$app/src/main_tests.blood", tpl_app_tests())?
+    w.put("$app/tests/integration_tests.blood", tpl_integration_tests())?
+    w.put(".gitignore", tpl_gitignore())?
+    w.put(".gitattributes", "* text=auto eol=lf\n")?
+    w.put(".editorconfig", tpl_editorconfig())?
+    w.put("README.md", tpl_readme())?
+}
+
+/// Adds orchestrator ignores to an existing `.gitignore`.
+pub fn ensure_ignores(root: str) needs { std.sys.Fs } fails { Fail } {
+    let path = join(root, ".gitignore")
+    let text = read_or_empty(path)
+    let lines = text.lines()
+    let add = ""
+    for entry in [".borch/local/", ".borch/errors.md"] {
+        if !lines.contains(entry) { add.push("$entry\n") }
+    }
+    if add.is_empty() { return }
+    if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+    text.push(add)
+    write(path, text)?
+}
+
+pub fn install_plugin(mut w: Writer, p: Project, t: Toolchain, id: str, fresh: bool) needs { Io } fails { Fail } {
+    match id {
+        "structure" => {
+            if fresh { scaffold(mut w, p.m.name)? }
+        }
+        "editor" => {
+            w.put(".vscode/extensions.json", tpl_vscode_extensions())?
+            w.put(".vscode/settings.json", tpl_vscode_settings())?
+            let editor = find_editor()
+            if editor.is_empty() {
+                warn("No VS Code, Cursor, Windsurf or VSCodium found; skipped the editor plugin.")
+            } else {
+                install_editor(editor, t.version) catch {
+                    Fail { msg } => warn("Skipped the editor plugin: $msg")
+                }
+            }
+        }
+        "naming" => {
+            w.put("docs/conventions.md", tpl_conventions())?
+            w.put("blood-lint.json", tpl_lint())?
+        }
+        "context" => {}
+        "errors" => {
+            w.put(".vscode/tasks.json", tpl_vscode_tasks())?
+        }
+        "perf" => {
+            w.put("docs/performance.md", tpl_perf_doc())?
+            if exists(p.path("packages/core/src/greeting.blood")) && fresh_layout(p) {
+                w.put("packages/core/bench/greeting_bench.blood", tpl_bench())?
+                w.put("packages/core/src/greeting_budget_tests.blood", tpl_budget_tests())?
+            }
+        }
+        "rules" => {
+            let rules = tpl_rules()
+            if p.has("perf") { rules.push(tpl_rules_perf()) }
+            let agents = p.path("AGENTS.md")
+            if exists(agents) {
+                let old = read(agents)?
+                if !old.contains("# Agent rules for ") {
+                    w.refresh("AGENTS.md", "${fill(rules, w.vars)}\n${old}")?
+                } else {
+                    w.kept.push("AGENTS.md")
+                }
+            } else {
+                w.put("AGENTS.md", rules)?
+            }
+            w.put("CLAUDE.md", tpl_claude())?
+            w.put(".cursor/rules/blood.mdc", tpl_cursor_rule())?
+        }
+        "deploy" => {
+            let has_entry = !p.m.entry.is_empty()
+            w.script("scripts/install-blood.sh", tpl_install_blood())?
+            w.script("scripts/ci.sh", tpl_ci_script())?
+            let step = if has_entry { tpl_ci_build_step().trim_end() } else { "" }
+            w.put(".github/workflows/ci.yml", tpl_ci_workflow().replace("{{BUILD_STEP}}\n", if step.is_empty() { "" } else { "$step\n" }))?
+            let notes = if has_entry { tpl_release_notes() } else { "" }
+            w.put("docs/deployment.md", tpl_deploy_doc().replace("{{RELEASE_NOTES}}\n", notes))?
+            if has_entry {
+                w.script("scripts/build.sh", tpl_build_script())?
+                w.script("scripts/deploy.sh", tpl_deploy_script())?
+                w.put(".github/workflows/release.yml", tpl_release_workflow())?
+            }
+        }
+        _ => fail Fail { msg: "unknown plugin $id" }
+    }
+}
+
+/// True when the project uses the layout borch creates.
+pub fn fresh_layout(p: Project) -> bool needs { std.sys.Fs } {
+    let src = read_or_empty(p.path("packages/core/src/greeting.blood"))
+    src.starts_with("namespace ${p.m.ns}.core.greeting") && src.contains("pub fn message(name: str) -> str")
+}
+
+pub fn setup(arg: str, auto: bool) -> u8 needs { Io } fails { Fail } {
+    let prompt = Prompt.new(auto)
+    let root = choose_target(mut prompt, arg)?
+    say("Setting up $root")
+    let t = ensure_blood(mut prompt, root)?
+    let fresh = !is_blood_root(root)
+    let p = load_project(root, t.version)?
+    if fresh {
+        let name = kebab(base_name(root))
+        let ns = namespace_for(name)
+        p.m = Manifest { name: name.clone(), ns: ns.clone(), entry: "$ns.main", blood: t.version.clone(), plugins: [] }
+    }
+    p.m.blood = t.version.clone()
+    let before = p.m.plugins.clone()
+    let chosen = choose_plugins(mut prompt, before)?
+    let todo = [id.clone() for id in chosen if !before.contains(id)]
+    if todo.is_empty() {
+        say("All selected plugins are already installed.")
+        return 0
+    }
+    p.m.plugins = chosen.clone()
+    let w = Writer { root: root.clone(), vars: vars(p) }
+    for id in todo {
+        say("Installing $id...")
+        install_plugin(mut w, p, t, id, fresh)?
+    }
+    ensure_ignores(root)?
+    w.refresh(".borch/run", tpl_launcher())?
+    executable(p.path(".borch/run"))?
+    let me = std.sys.Process.self_path() ?? ""
+    if !me.is_empty() { write(p.path(".borch/local/bin"), "$me\n")? }
+    save_project(p)?
+    if p.has("context") {
+        write(p.path(".borch/context.md"), build_context(p, t.version, "", 1200))?
+    }
+    say("Wrote ${w.written.len()} files.")
+    for k in w.kept { say("Kept existing $k") }
+    let code = check_project(p, t, 5, false, false)?
+    if code != 0 && !fresh && collect_check(t, root)?.is_empty() {
+        say("Plugins are installed. Review the issues above in your existing code.")
+        return 0
+    }
+    if code == 0 {
+        let first = if p.has("context") { "context" } else { "check" }
+        say("Ready. Start with `.borch/run $first`.")
+    }
+    code
+}

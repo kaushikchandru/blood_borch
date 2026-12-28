@@ -1,0 +1,26 @@
+namespace borch
+
+test "parse_answer accepts yes, no and the default" {
+    assert parse_answer("Y", false) == .Some(true)
+    assert parse_answer(" no ", true) == .Some(false)
+    assert parse_answer("", true) == .Some(true)
+    assert parse_answer("maybe", true) == .None
+}
+
+test "prompt reads several answers from one chunk" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("maybe\nn\n\ny")
+        let p = Prompt.new(false)
+        assert !p.ask("one?", true)?
+        assert p.ask("two?", true)?
+        assert p.ask("three?", false)?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Please answer yes or no.")
+    }
+}
+
+test "prompt fails when input ends" {
+    provide { std.sys.Stdio.Capture } {
+        let p = Prompt.new(false)
+        assert (try p.ask("one?", true)).is_err()
+    }
+}

@@ -1,0 +1,331 @@
+namespace borch
+
+/// Stable, provider-neutral JSON response types for coding agents.
+@derive(std.Json)
+pub struct AgentCapabilitiesData {
+    pub name: str
+    pub protocol_version: str
+    pub json_commands: Vec<str>
+    pub human_commands: Vec<str>
+    pub task_states: Vec<str>
+}
+
+@derive(std.Json)
+pub struct AgentCapabilitiesResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentCapabilitiesData
+}
+
+pub fn agent_capabilities() -> str {
+    std.json.encode(AgentCapabilitiesResponse {
+        success: true,
+        command: "capabilities",
+        data: AgentCapabilitiesData {
+            name: "borch",
+            protocol_version: "0.1",
+            json_commands: ["capabilities", "doctor", "status", "plan", "task", "next", "inspect", "context", "verify", "done", "retry"],
+            human_commands: ["find", "check", "errors", "perf"],
+            task_states: ["Todo", "Active", "Done", "Blocked"]
+        }
+    })
+}
+
+@derive(std.Json)
+pub struct AgentPlugin {
+    pub id: str
+    pub installed: bool
+    pub required: bool
+    pub dependencies: Vec<str>
+}
+
+@derive(std.Json)
+pub struct AgentStatusData {
+    pub project: str
+    pub root: str
+    pub blood_version: str
+    pub plugins: Vec<AgentPlugin>
+}
+
+@derive(std.Json)
+pub struct AgentStatusResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentStatusData
+}
+
+@derive(std.Json)
+pub struct AgentTaskContract {
+    pub id: u64
+    pub title: str
+    pub proof: str
+    pub files: Vec<str>
+    pub dependencies: Vec<u64>
+    pub state: TaskState
+    pub retries: u64
+}
+
+@derive(std.Json)
+pub struct AgentPlanData {
+    pub goal: str
+    pub tasks: Vec<AgentTaskContract>
+}
+
+@derive(std.Json)
+pub struct AgentPlanResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentPlanData
+}
+
+@derive(std.Json)
+pub struct AgentTaskData {
+    pub goal: str
+    pub task_count: u64
+    pub task: AgentTaskContract
+    pub instructions: Vec<str>
+}
+
+@derive(std.Json)
+pub struct AgentTaskResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentTaskData
+}
+
+@derive(std.Json)
+pub struct AgentTextData { pub text: str }
+
+@derive(std.Json)
+pub struct AgentTextResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentTextData
+}
+
+@derive(std.Json)
+pub struct AgentTaskAddedData { pub task_id: u64 }
+
+@derive(std.Json)
+pub struct AgentTaskAddedResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentTaskAddedData
+}
+
+@derive(std.Json)
+pub struct AgentDoctorData {
+    pub project: str
+    pub project_root: str
+    pub blood_path: str
+    pub blood_version: str
+    pub skill_available: bool
+    pub project_available: bool
+}
+
+@derive(std.Json)
+pub struct AgentDoctorResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentDoctorData
+}
+
+pub fn agent_status(p: Project, t: Toolchain) -> str {
+    let plugins: Vec<AgentPlugin> = []
+    for pl in catalog() {
+        plugins.push(AgentPlugin {
+            id: pl.id.clone(),
+            installed: p.has(pl.id),
+            required: pl.required,
+            dependencies: pl.deps.clone()
+        })
+    }
+    std.json.encode(AgentStatusResponse {
+        success: true,
+        command: "status",
+        data: AgentStatusData {
+            project: p.m.name.clone(),
+            root: p.root.clone(),
+            blood_version: t.version.clone(),
+            plugins
+        }
+    })
+}
+
+pub fn task_contract(task: Task) -> AgentTaskContract {
+    AgentTaskContract {
+        id: task.id,
+        title: task.title.clone(),
+        proof: task.proof.clone(),
+        files: task.files.clone(),
+        dependencies: task.after.clone(),
+        state: task.state,
+        retries: task.tries
+    }
+}
+
+pub fn agent_plan(plan: Plan) -> str {
+    let tasks: Vec<AgentTaskContract> = []
+    for task in plan.tasks.clone() { tasks.push(task_contract(task)) }
+    std.json.encode(AgentPlanResponse {
+        success: true,
+        command: "plan",
+        data: AgentPlanData { goal: plan.goal.clone(), tasks }
+    })
+}
+
+pub fn agent_task(plan: Plan, i: u64, command: str) -> str {
+    let task = task_contract(plan.tasks[i].clone())
+    let instructions: Vec<str> = [
+        "Implement only the assigned task.",
+        "Use the declared files as the intended change scope.",
+        "Add or update the required test when one is specified.",
+        "Run borch done to verify and finalize the task."
+    ]
+    std.json.encode(AgentTaskResponse {
+        success: true,
+        command: command.clone(),
+        data: AgentTaskData {
+            goal: plan.goal.clone(),
+            task_count: plan.tasks.len(),
+            task,
+            instructions
+        }
+    })
+}
+
+pub fn agent_context(text: str) -> str {
+    std.json.encode(AgentTextResponse {
+        success: true,
+        command: "context",
+        data: AgentTextData { text: text.clone() }
+    })
+}
+
+pub fn agent_doctor(p: Project, t: Toolchain) -> str {
+    std.json.encode(AgentDoctorResponse {
+        success: true,
+        command: "doctor",
+        data: AgentDoctorData {
+            project: p.m.name.clone(),
+            project_root: p.root.clone(),
+            blood_path: t.blood.clone(),
+            blood_version: t.version.clone(),
+            skill_available: !t.skill.is_empty(),
+            project_available: true
+        }
+    })
+}
+
+pub fn agent_doctor_environment(t: Toolchain, root: str, project_available: bool) -> str {
+    std.json.encode(AgentDoctorResponse {
+        success: true,
+        command: "doctor",
+        data: AgentDoctorData {
+            project: "",
+            project_root: root.clone(),
+            blood_path: t.blood.clone(),
+            blood_version: t.version.clone(),
+            skill_available: !t.skill.is_empty(),
+            project_available
+        }
+    })
+}
+
+/// Return the index of a task by its public, one-based ID.
+pub fn task_index(plan: Plan, id: u64) -> Option<u64> {
+    plan.tasks.find_index { task => task.id == id }
+}
+
+/// Select and activate the next task, returning a machine-readable task contract.
+pub fn agent_next(p: Project, mut plan: Plan) -> str needs { std.sys.Fs } fails { Fail } {
+    if plan.tasks.is_empty() { fail Fail { msg: "the plan has no tasks; add one with `borch task`" } }
+    if plan.active_count() > 1 { fail Fail { msg: "plan state is inconsistent: more than one task is active" } }
+    for task in plan.tasks {
+        for f in task.files {
+            if !safe_project_path(p.root, f) { fail Fail { msg: "task ${task.id} contains an unsafe project path: $f" } }
+        }
+    }
+    let .Some(i) = plan.next() else {
+        if plan.finished() { fail Fail { msg: "plan is complete; there is no next task" } }
+        fail Fail { msg: "no task is ready; a dependency may be blocked" }
+    }
+    if plan.tasks[i].state == .Todo {
+        plan.tasks[i].state = .Active
+        plan.tasks[i].mark = task_fingerprint(p.root, plan.tasks[i])
+        save_plan(p, plan)?
+    }
+    agent_task(plan, i, "next")
+}
+
+@derive(std.Json)
+pub struct AgentErrorData {
+    pub code: str
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct AgentErrorResponse {
+    pub success: bool
+    pub command: str
+    pub exit_code: u64
+    pub error: AgentErrorData
+}
+
+@derive(std.Json)
+pub struct AgentVerifyData {
+    pub task_id: u64
+    pub passed: bool
+    pub completed: bool
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct AgentVerifyResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentVerifyData
+}
+
+@derive(std.Json)
+pub struct AgentRetryData {
+    pub reopened: u64
+    pub task_id: u64
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct AgentRetryResponse {
+    pub success: bool
+    pub command: str
+    pub data: AgentRetryData
+}
+
+pub fn agent_verify(command: str, task_id: u64, passed: bool, completed: bool, message: str) -> str {
+    std.json.encode(AgentVerifyResponse {
+        success: passed,
+        command: command.clone(),
+        data: AgentVerifyData { task_id, passed, completed, message: message.clone() }
+    })
+}
+
+pub fn agent_retry(reopened: u64, task_id: u64) -> str {
+    std.json.encode(AgentRetryResponse {
+        success: true,
+        command: "retry",
+        data: AgentRetryData {
+            reopened,
+            task_id,
+            message: if reopened == 0 { "no blocked tasks matched" } else { "blocked tasks reopened" }
+        }
+    })
+}
+
+pub fn agent_error(message: str, command: str) -> str {
+    std.json.encode(AgentErrorResponse {
+        success: false,
+        command: if command.is_empty() { "unknown" } else { command.clone() },
+        exit_code: 2,
+        error: AgentErrorData { code: "COMMAND_OR_ENVIRONMENT_ERROR", message: message.clone() }
+    })
+}

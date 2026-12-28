@@ -1,0 +1,202 @@
+namespace borch
+
+/// What the orchestrator records in `.borch/plugins.json`.
+@derive(std.Json)
+pub struct Manifest {
+    pub name: str
+    pub ns: str
+    pub entry: str
+    pub blood: str
+    pub plugins: Vec<str>
+}
+
+pub struct Project {
+    pub root: str
+    pub m: Manifest
+}
+
+pub fn Project.path(p: Project, rel: str) -> str { join(p.root, rel) }
+
+/// Rejects paths that can escape the project root. Existing paths are also
+/// resolved so symlinked files/directories cannot escape the workspace.
+pub fn safe_project_path(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    if rel.is_empty() || rel.starts_with("/") || rel.contains("\\") || rel.contains(":") { return false }
+    for part in rel.split("/") {
+        if part == ".." { return false }
+    }
+    let root_real = std.sys.Fs.resolve(root) ?? ""
+    if root_real.is_empty() { return false }
+    let target = join(root_real, rel)
+    let check = if exists(target) {
+        std.sys.Fs.resolve(target) ?? ""
+    } else {
+        let parent = std.path.parent(target) ?? root_real.clone()
+        if !exists(parent) { return false }
+        std.sys.Fs.resolve(parent) ?? ""
+    }
+    if check.is_empty() { return false }
+    check == root_real || check.starts_with("${root_real}/")
+}
+
+pub fn Project.has(p: Project, id: str) -> bool { p.m.plugins.contains(id) }
+
+pub fn is_blood_root(dir: str) -> bool needs { std.sys.Fs } {
+    exists(join(dir, "workspace.blood")) || exists(join(dir, "package.blood"))
+}
+
+/// Walks up from `start` to the outermost Blood project root.
+pub fn find_root(start: str) -> str needs { std.sys.Fs } {
+    let dir = start.clone()
+    let found = ""
+    while !dir.is_empty() {
+        if exists(join(dir, ".borch/plugins.json")) || exists(join(dir, "workspace.blood")) { return dir }
+        if found.is_empty() && exists(join(dir, "package.blood")) { found = dir.clone() }
+        let up = parent_of(dir)
+        if up == dir { break }
+        dir = move up
+    }
+    found
+}
+
+/// Turns any folder name into kebab-case.
+pub fn kebab(raw: str) -> str {
+    let out = ""
+    let dash = false
+    let prev_lower = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if std.text.is_ascii_alnum(b) {
+            if std.text.is_ascii_upper(b) && prev_lower { dash = true }
+            if dash && !out.is_empty() { out.push_byte('-') }
+            dash = false
+            out.push_byte(std.text.ascii_lower(b))
+            prev_lower = std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b)
+        } else {
+            dash = true
+            prev_lower = false
+        }
+    }
+    if out.is_empty() { return "blood-app" }
+    if std.text.is_ascii_digit(out.byte(0)) { return "app-$out" }
+    out
+}
+
+/// The namespace for a project name, avoiding reserved names.
+pub fn namespace_for(name: str) -> str {
+    let ns = name.replace("-", "_")
+    let reserved: Vec<str> = ["std", "blood", "compiler", "cli", "bind", "abi", "ws", "test", "fn", "pub", "priv", "let", "if", "else", "for", "while", "loop", "match", "struct", "enum", "const", "type", "trait", "impl", "service", "layer", "bundle", "provide", "needs", "fails", "fail", "try", "catch", "defer", "errdefer", "return", "break", "continue", "in", "is", "mut", "move", "true", "false", "assert", "namespace", "region", "recur", "requires", "ensures", "where", "from", "scope", "all", "race", "fork", "view", "dyn", "extern", "linear", "self", "default", "main", "core"]
+    if reserved.contains(ns) { return "${ns}_app" }
+    ns
+}
+
+pub fn is_snake(s: str) -> bool {
+    if s.is_empty() || !std.text.is_ascii_lower(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '_') { return false }
+    }
+    !s.ends_with("_") && !s.contains("__")
+}
+
+/// Reads `key: "value"` from a manifest.
+pub fn manifest_field(text: str, key: str) -> str {
+    for line in text.lines() {
+        let t = line.trim()
+        let prefix = "$key:"
+        if t.starts_with(prefix) {
+            let rest = t[prefix.len()..].trim()
+            if rest.starts_with("\"") {
+                let body = rest[1..]
+                let end = body.find("\"") ?? body.len()
+                return body[..end].clone()
+            }
+        }
+    }
+    ""
+}
+
+/// Lists `.blood` source files under `root`, relative to it.
+pub fn sources(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk(root, "", mut out)
+    out
+}
+
+priv fn walk(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = if rel.is_empty() { root.clone() } else { join(root, rel) }
+    for e in entries(dir) {
+        if e.name.starts_with(".") { continue }
+        let child = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind is .Dir {
+            if e.name == "dist" || e.name == "node_modules" || e.name == "target" { continue }
+            walk(root, child, mut out)
+        } else if e.kind is .File && e.name.ends_with(".blood") && e.name != "package.blood" && e.name != "workspace.blood" {
+            out.push(child)
+        }
+    }
+}
+
+/// Lists package manifests under `root`, relative to it.
+pub fn manifests(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    walk_manifests(root, "", mut out)
+    out
+}
+
+priv fn walk_manifests(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = if rel.is_empty() { root.clone() } else { join(root, rel) }
+    for e in entries(dir) {
+        if e.name.starts_with(".") { continue }
+        let child = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind is .Dir {
+            if e.name == "dist" || e.name == "node_modules" || e.name == "target" { continue }
+            walk_manifests(root, child, mut out)
+        } else if e.name == "package.blood" {
+            out.push(child)
+        }
+    }
+}
+
+/// Describes an existing Blood project that has no orchestrator manifest.
+pub fn discover(root: str, version: str) -> Manifest needs { std.sys.Fs } {
+    let name = kebab(base_name(root))
+    let entry = ""
+    let pkg = ""
+    for rel in manifests(root) {
+        let text = read_or_empty(join(root, rel))
+        if pkg.is_empty() { pkg = manifest_field(text, "name") }
+        let e = manifest_field(text, "entry")
+        if !e.is_empty() {
+            entry = e.clone()
+            pkg = manifest_field(text, "name")
+            break
+        }
+    }
+    let ns = if pkg.is_empty() { namespace_for(name) } else { pkg.clone() }
+    Manifest { name, ns, entry, blood: version.clone(), plugins: [] }
+}
+
+pub fn load_project(root: str, version: str) -> Project needs { std.sys.Fs } fails { Fail } {
+    let file = join(root, ".borch/plugins.json")
+    if !exists(file) { return Project { root: root.clone(), m: discover(root, version) } }
+    let text = read(file)?
+    let m = std.json.decode<Manifest>(text) catch {
+        std.json.Bad { .. } => fail Fail { msg: "$file is not a valid orchestrator manifest" }
+    }
+    Project { root: root.clone(), m }
+}
+
+pub fn save_project(p: Project) needs { std.sys.Fs } fails { Fail } {
+    let raw = std.json.encode(p.m)
+    let pretty = std.json.format_pretty(raw) ?? raw.clone()
+    write(p.path(".borch/plugins.json"), "$pretty\n")?
+}
+
+pub fn vars(p: Project) -> Vec<(str, str)> {
+    [
+        ("NAME", p.m.name.clone())
+        ("NS", p.m.ns.clone())
+        ("ENTRY", p.m.entry.clone())
+        ("BLOOD", p.m.blood.clone())
+    ]
+}

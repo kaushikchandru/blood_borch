@@ -1,0 +1,276 @@
+namespace borch
+
+/// Failed checks allowed before a task is handed back to the user.
+pub const MAX_TRIES: u64 = 3
+
+@derive(Copy, Eq, std.Json)
+pub enum TaskState { Todo, Active, Done, Blocked }
+
+@derive(std.Json)
+pub struct Task {
+    pub id: u64
+    pub title: str
+    /// Title of the test that proves the task, or "" when it needs none.
+    pub proof: str
+    pub files: Vec<str>
+    pub after: Vec<u64>
+    pub state: TaskState
+    pub tries: u64
+    /// Source fingerprint taken when the task started.
+    pub mark: u64
+}
+
+@derive(std.Json)
+pub struct Plan {
+    pub goal: str
+    pub tasks: Vec<Task>
+}
+
+pub fn Plan.is_done(p: Plan, id: u64) -> bool {
+    p.tasks.any { t => t.id == id && t.state == .Done }
+}
+
+pub fn Plan.finished(p: Plan) -> bool { p.tasks.all { t => t.state == .Done } }
+
+pub fn Plan.remaining(p: Plan) -> u64 {
+    let n: u64 = 0
+    for t in p.tasks {
+        if t.state != .Done { n += 1 }
+    }
+    n
+}
+
+/// Adds a task. Dependencies must already be in the plan, so cycles cannot form.
+pub fn Plan.add(mut p: Plan, title: str, proof: str, files: Vec<str>, after: Vec<u64>) -> u64 fails { Fail } {
+    if title.trim().is_empty() { fail Fail { msg: "a task needs a title" } }
+    if !proof.is_empty() && p.tasks.any({ t => t.proof == proof }) {
+        fail Fail { msg: "another task already uses the test \"$proof\"" }
+    }
+    let id = p.tasks.len() + 1
+    let seen: Vec<u64> = []
+    for a in after {
+        if a == 0 || a >= id { fail Fail { msg: "--after $a does not name an earlier task" } }
+        if seen.contains(a) { fail Fail { msg: "dependency $a is listed more than once" } }
+        seen.push(a)
+    }
+    p.tasks.push(Task { id, title: title.clone(), proof: proof.clone(), files: files.clone(), after: after.clone(), state: .Todo, tries: 0, mark: 0 })
+    id
+}
+
+pub fn Plan.active(p: Plan) -> Option<u64> { p.tasks.find_index { t => t.state == .Active } }
+
+pub fn Plan.active_count(p: Plan) -> u64 {
+    let n: u64 = 0
+    for t in p.tasks { if t.state == .Active { n += 1 } }
+    n
+}
+
+/// The active task, or the first one whose dependencies are done.
+pub fn Plan.next(p: Plan) -> Option<u64> {
+    if p.active() is .Some(i) { return .Some(i) }
+    for i in 0..p.tasks.len() {
+        if p.tasks[i].state != .Todo { continue }
+        let ready = true
+        for a in p.tasks[i].after {
+            if !p.is_done(a) { ready = false }
+        }
+        if ready { return .Some(i) }
+    }
+    .None
+}
+
+/// Records a failed check and blocks the task at the limit.
+pub fn Plan.record_failure(mut p: Plan, i: u64) {
+    p.tasks[i].tries += 1
+    if p.tasks[i].tries >= MAX_TRIES { p.tasks[i].state = .Blocked }
+}
+
+pub fn Plan.render(p: Plan) -> str {
+    let out = "goal: ${p.goal}\n"
+    for t in p.tasks {
+        let mark = match t.state {
+            .Todo => " "
+            .Active => ">"
+            .Done => "x"
+            .Blocked => "!"
+        }
+        out.push("[$mark] ${t.id}. ${t.title}")
+        if !t.after.is_empty() {
+            let ids = [std.text.show(a) for a in t.after]
+            out.push(" (after ${std.text.join(ids, ", ")})")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn plan_path(p: Project) -> str { p.path(".borch/local/plan.json") }
+
+pub fn load_plan(p: Project) -> Plan needs { std.sys.Fs } fails { Fail } {
+    if !safe_project_path(p.root, ".borch/local/plan.json") { fail Fail { msg: "plan path resolves outside the project or its parent directory is missing" } }
+    let path = plan_path(p)
+    if !exists(path) { fail Fail { msg: "no plan yet; start one with `borch plan \"GOAL\"`" } }
+    let text = read(path)?
+    std.json.decode<Plan>(text) catch {
+        std.json.Bad { .. } => fail Fail { msg: "$path is not a valid plan" }
+    }
+}
+
+pub fn save_plan(p: Project, plan: Plan) needs { std.sys.Fs } fails { Fail } {
+    if !safe_project_path(p.root, ".borch/local/plan.json") { fail Fail { msg: "refusing to write plan outside the project" } }
+    write(plan_path(p), std.json.encode(plan))?
+}
+
+@overflow(wrap)
+priv fn mix(seed: u64, text: str) -> u64 {
+    let h = seed
+    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()) * 1099511628211 }
+    h
+}
+
+/// Hashes every source and manifest. Used as a fallback for tasks without file scope.
+pub fn fingerprint(root: str) -> u64 needs { std.sys.Fs } {
+    let h: u64 = 14695981039346656037
+    let files = sources(root)
+    files.append_move(manifests(root))
+    for f in files { h = mix(mix(h, f), read_or_empty(join(root, f))) }
+    h
+}
+
+/// Hashes only the files declared by a task. A missing file hashes as empty, so
+/// creating a new declared file counts as a change. Empty scopes retain legacy
+/// behavior and use the whole-project fingerprint.
+pub fn task_fingerprint(root: str, task: Task) -> u64 needs { std.sys.Fs } {
+    if task.files.is_empty() { return fingerprint(root) }
+    let h: u64 = 14695981039346656037
+    for f in task.files { h = mix(mix(h, f), read_or_empty(join(root, f))) }
+    h
+}
+
+/// True when a source file declares a test titled `title`.
+pub fn test_exists(root: str, title: str) -> bool needs { std.sys.Fs } {
+    let head = "test \"$title\""
+    for f in sources(root) {
+        for l in read_or_empty(join(root, f)).lines() {
+            let line = l.trim()
+            if line == head || line.starts_with("$head ") || line.starts_with("$head {") { return true }
+        }
+    }
+    false
+}
+
+/// Reads whether the test titled `title` ran and passed from `blood --json test`.
+pub fn proof_passed(json: str, title: str) -> bool {
+    let c = std.json.Cursor.new(json)
+    let .Some(list) = c.get_field("choices") ?? .None else { return false }
+    let it = list
+    while (it.next_elem() ?? .None) is .Some(ch) {
+        let name = ch.str_or("name", "") ?? ""
+        if !name.ends_with(".$title") { continue }
+        let .Some(obs) = ch.get_field("observation") ?? .None else { continue }
+        if (obs.str_or("stop", "") ?? "") == "Complete" { return true }
+    }
+    false
+}
+
+/// Runs the project checks, then the task's own test.
+pub fn verify_task(p: Project, t: Toolchain, task: Task, mid_plan: bool, quiet: bool) -> bool needs { Io } fails { Fail } {
+    if check_project(p, t, 2, mid_plan, quiet)? != 0 { return false }
+    if task.proof.is_empty() { return true }
+    let r = t.call(["--json", "test", "-k", task.proof.clone()], p.root)?
+    if r.ok() && proof_passed(r.out, task.proof) { return true }
+    let why = if test_exists(p.root, task.proof) { "did not run" } else { "does not exist" }
+    if !quiet { say("required test \"${task.proof}\" $why") }
+    false
+}
+
+pub fn start_plan(p: Project, goal: str, force: bool) needs { std.sys.Fs } fails { Fail } {
+    if exists(plan_path(p)) && !force {
+        let old = load_plan(p)?
+        if !old.finished() { fail Fail { msg: "a plan is in progress; finish it or pass --force to replace it" } }
+    }
+    save_plan(p, Plan { goal: goal.clone(), tasks: [] })?
+}
+
+/// Starts the next task and prints only what is needed to do it.
+pub fn show_next(p: Project, mut plan: Plan, version: str, budget: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Fail } {
+    if plan.tasks.is_empty() { fail Fail { msg: "the plan has no tasks; add one with `borch task \"TITLE\"`" } }
+    if plan.active_count() > 1 { fail Fail { msg: "plan state is inconsistent: more than one task is active" } }
+    for task in plan.tasks {
+        for f in task.files {
+            if !safe_project_path(p.root, f) { fail Fail { msg: "task ${task.id} contains an unsafe project path: $f" } }
+        }
+    }
+    let .Some(i) = plan.next() else {
+        if plan.finished() {
+            say("plan complete: ${plan.goal}")
+            return 0
+        }
+        emit(plan.render())
+        say("stopped: a blocked task needs the user. After a decision, run `borch retry`.")
+        return 1
+    }
+    if plan.tasks[i].state == .Todo {
+        plan.tasks[i].state = .Active
+        plan.tasks[i].mark = task_fingerprint(p.root, plan.tasks[i])
+        save_plan(p, plan)?
+    }
+    let t = plan.tasks[i].clone()
+    let out = "task ${t.id}/${plan.tasks.len()}: ${t.title}\ngoal: ${plan.goal}\n"
+    if !t.proof.is_empty() { out.push("required test: \"${t.proof}\"\n") }
+    if t.tries > 0 { out.push("failed checks: ${t.tries} of $MAX_TRIES\n") }
+    for f in t.files {
+        if exists(p.path(f)) {
+            out.push("$f\n")
+            for d in outline(read_or_empty(p.path(f))) { out.push("  $d\n") }
+        } else {
+            out.push("$f (new)\n")
+        }
+    }
+    emit(fit(out, budget))
+    say("when finished: borch done")
+    0
+}
+
+/// Accepts the active task only when sources changed and every check passes.
+pub fn finish_task(p: Project, t: Toolchain, mut plan: Plan, force: bool, budget: u64) -> u8 needs { Io } fails { Fail } {
+    for task in plan.tasks {
+        for f in task.files {
+            if !safe_project_path(p.root, f) { fail Fail { msg: "task ${task.id} contains an unsafe project path: $f" } }
+        }
+    }
+    let .Some(i) = plan.active() else { fail Fail { msg: "no active task; run `borch next`" } }
+    if plan.active_count() != 1 {
+        fail Fail { msg: "plan state is inconsistent: expected exactly one active task" }
+    }
+    if !force && task_fingerprint(p.root, plan.tasks[i]) == plan.tasks[i].mark {
+        fail Fail { msg: "no declared task file changed since this task started; add --file paths to the task, or pass --force if no source change is expected" }
+    }
+    if !verify_task(p, t, plan.tasks[i], plan.remaining() > 1, false)? {
+        plan.record_failure(i)
+        save_plan(p, plan)?
+        if plan.tasks[i].state == .Blocked {
+            say("\nstopped after $MAX_TRIES failed checks. Ask the user before continuing.")
+        } else {
+            say("\nfix this, then run `borch done` again (${plan.tasks[i].tries} of $MAX_TRIES)")
+        }
+        return 1
+    }
+    plan.tasks[i].state = .Done
+    save_plan(p, plan)?
+    say("task ${plan.tasks[i].id} done")
+    show_next(p, mut plan, t.version, budget)?
+}
+
+pub fn retry_blocked(p: Project, mut plan: Plan, task_id: u64) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Fail } {
+    let n: u64 = 0
+    for t in mut plan.tasks {
+        if t.state == .Blocked && (task_id == 0 || t.id == task_id) {
+            t.state = .Todo
+            t.tries = 0
+            n += 1
+        }
+    }
+    if n > 0 { save_plan(p, plan)? }
+    n
+}

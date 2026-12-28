@@ -1,0 +1,152 @@
+namespace borch
+
+/// Host services the orchestrator uses.
+pub bundle Io = { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env }
+
+/// A failure reported to the user as one message.
+pub struct Fail { pub msg: str }
+
+/// Result of a finished child process.
+pub struct Ran {
+    pub code: u64
+    pub out: str
+    pub err: str
+}
+
+pub fn Ran.ok(r: Ran) -> bool { r.code == 0 }
+
+pub fn Ran.text(r: Ran) -> str {
+    if r.err.is_empty() { return r.out.clone() }
+    if r.out.is_empty() { return r.err.clone() }
+    "${r.out}\n${r.err}"
+}
+
+pub fn say(s: str) needs { std.sys.Stdio } { emit("$s\n") }
+
+pub fn emit(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch {
+        std.sys.IoError { kind } => std.sys.Stdio.eprintln("cannot write output: ${kind.message()}")
+    }
+}
+
+pub fn warn(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+pub fn join(a: str, b: str) -> str { std.path.join(a, b) }
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .Dir
+}
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { Fail } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot read $path: ${kind.message()}" }
+        std.Malformed { .. } => fail Fail { msg: "$path is not UTF-8 text" }
+    }
+}
+
+pub fn read_or_empty(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+pub fn mkdir(path: str) needs { std.sys.Fs } fails { Fail } {
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot create $path: ${kind.message()}" }
+    }
+}
+
+pub fn write(path: str, text: str) needs { std.sys.Fs } fails { Fail } {
+    let dir = std.path.parent(path) ?? ""
+    if !dir.is_empty() && !exists(dir) { mkdir(dir)? }
+    std.sys.write_text(path, text) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot write $path: ${kind.message()}" }
+    }
+}
+
+pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { Fail } {
+    std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot resolve $path: ${kind.message()}" }
+    }
+}
+
+pub fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+pub fn home() -> str needs { std.sys.Env } { std.sys.home_dir() ?? "" }
+
+pub fn which(prog: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    std.sys.which(prog, .AllowScripts) ?? ""
+}
+
+pub fn exit_code(status: std.sys.Exit) -> u64 {
+    match status {
+        .Code(c) => c.to_u64()
+        .Signal(s) => 128 + s.to_u64()
+        .Unknown => 255
+    }
+}
+
+/// Runs `prog` with `args` in `cwd` and captures its output.
+pub fn run(prog: str, args: Vec<str>, cwd: str) -> Ran needs { std.sys.Process } fails { Fail } {
+    let cmd = std.sys.command(prog)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    let o = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot run $prog: ${kind.message()}" }
+    }
+    Ran { code: exit_code(o.status), out: o.stdout.clone(), err: o.stderr.clone() }
+}
+
+/// Runs `prog` attached to the terminal.
+pub fn run_live(prog: str, args: Vec<str>, cwd: str) -> u64 needs { std.sys.Process } fails { Fail } {
+    let cmd = std.sys.command(prog)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let o = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind } => fail Fail { msg: "cannot run $prog: ${kind.message()}" }
+    }
+    exit_code(o.status)
+}
+
+pub fn executable(path: str) needs { std.sys.Process } fails { Fail } {
+    let r = run("chmod", ["+x", path.clone()], ".")?
+    if !r.ok() { fail Fail { msg: "cannot make $path executable: ${r.err.trim()}" } }
+}
+
+/// Lists entries of `dir`, sorted by name.
+pub fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let list = std.sys.Fs.list(dir) ?? []
+    list.sort_by { a, b => a.name.cmp(b.name) }
+    list
+}
+
+pub fn base_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+
+pub fn parent_of(path: str) -> str { std.path.parent(path) ?? "" }
+
+/// Cuts `s` to at most `max` bytes on a character boundary.
+pub fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let at = s.floor_char_boundary(max)
+    "${s[..at]}..."
+}
+
+pub fn num(s: str) -> u64 { std.num.parse_u64(s.trim()) ?? 0 }
+
+pub fn is_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+/// Fills `{{KEY}}` placeholders in `text`.
+pub fn fill(text: str, pairs: Vec<(str, str)>) -> str {
+    let out = text.clone()
+    for p in pairs {
+        out = out.replace("{{${p.0}}}", p.1)
+    }
+    out
+}

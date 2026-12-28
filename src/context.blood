@@ -1,0 +1,180 @@
+namespace borch
+
+/// Roughly four bytes per token.
+pub fn tokens(s: str) -> u64 { (s.len() + 3) / 4 }
+
+/// Keeps whole lines of `s` within `budget` tokens.
+pub fn fit(s: str, budget: u64) -> str {
+    if tokens(s) <= budget { return s.clone() }
+    let limit = budget * 4
+    let out = ""
+    let lines = s.lines()
+    for k in 0..lines.len() {
+        if out.len() + lines[k].len() + 40 > limit {
+            out.push("... ${lines.len() - k} more lines; narrow with a FILE\n")
+            break
+        }
+        out.push("${lines[k]}\n")
+    }
+    out
+}
+
+/// Lists top-level declarations of a file without running the compiler.
+pub fn outline(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.lines() {
+        let t = l.trim_end()
+        if t.is_empty() || t.starts_with(" ") || t.starts_with("//") { continue }
+        let decl = strip_attrs(t)
+        if decl.starts_with("pub ") || decl.starts_with("priv ") || decl.starts_with("fn ") || decl.starts_with("struct ") || decl.starts_with("enum ") || decl.starts_with("const ") || decl.starts_with("service ") || decl.starts_with("layer ") || decl.starts_with("trait ") || decl.starts_with("type ") || decl.starts_with("bundle ") {
+            out.push(clip(signature(decl), 180))
+        }
+    }
+    out
+}
+
+/// Drops the body of a declaration, keeping `needs { }` and `fails { }` rows.
+pub fn signature(decl: str) -> str {
+    let from: u64 = 0
+    while from < decl.len() {
+        let at = decl.find_from(" {", from) catch { NotFound { .. } => return decl.clone() }
+        let before = decl[..at].clone()
+        if before.ends_with("needs") || before.ends_with("fails") || before.ends_with("from") {
+            let close = decl.find_from("}", at) catch { NotFound { .. } => return decl.clone() }
+            from = close + 1
+            continue
+        }
+        return before
+    }
+    decl.clone()
+}
+
+pub fn strip_attrs(line: str) -> str {
+    let s = line.clone()
+    while s.starts_with("@") {
+        let i: u64 = 1
+        while i < s.len() && s.byte(i) != ' ' && s.byte(i) != '(' { i += 1 }
+        if i < s.len() && s.byte(i) == '(' {
+            let close = s.find_from(")", i) ?? (s.len() - 1)
+            i = close + 1
+        }
+        s = s[i..].trim_start()
+    }
+    s
+}
+
+pub fn count_tests(text: str) -> u64 {
+    let n: u64 = 0
+    for l in text.lines() {
+        if l.starts_with("test \"") { n += 1 }
+    }
+    n
+}
+
+/// Builds a compact description of the project or of one file.
+pub fn build_context(p: Project, version: str, file: str, budget: u64) -> str needs { std.sys.Fs } {
+    let out = "project ${p.m.name} | blood $version"
+    if !p.m.entry.is_empty() { out.push(" | entry ${p.m.entry}") }
+    out.push("\n")
+    if !p.m.plugins.is_empty() { out.push("plugins ${std.text.join(p.m.plugins, " ")}\n") }
+    if !file.is_empty() {
+        let text = read_or_empty(p.path(file))
+        out.push("$file\n")
+        for l in text.lines() {
+            if l.starts_with("namespace ") { out.push("  $l\n") }
+        }
+        for d in outline(text) { out.push("  $d\n") }
+        let stem = file.strip_suffix(".blood") ?? file.clone()
+        let tests = "${stem}_tests.blood"
+        if exists(p.path(tests)) { out.push("tests $tests (${count_tests(read_or_empty(p.path(tests)))})\n") }
+        return fit(out, budget)
+    }
+    for rel in manifests(p.root) {
+        let text = read_or_empty(p.path(rel))
+        out.push("package ${manifest_field(text, "name")} ($rel)")
+        for l in text.lines() {
+            let t = l.trim()
+            if t.starts_with("caps:") { out.push(" $t") }
+            if t.contains("Dep {") { out.push(" dep ${dep_name(t)}") }
+        }
+        out.push("\n")
+    }
+    let total_tests: u64 = 0
+    for f in sources(p.root) {
+        let text = read_or_empty(p.path(f))
+        let n = count_tests(text)
+        total_tests += n
+        if is_test_file(f) {
+            out.push("$f ($n tests)\n")
+            continue
+        }
+        out.push("$f\n")
+        for d in outline(text) { out.push("  $d\n") }
+    }
+    out.push("tests $total_tests\n")
+    fit(out, budget)
+}
+
+pub fn dep_name(line: str) -> str {
+    let at = line.find("name:") catch { NotFound { .. } => return "?" }
+    manifest_field(line[at..].clone(), "name")
+}
+
+pub struct Hit {
+    pub score: u64
+    pub text: str
+}
+
+/// Scores a signature line against lowercase query words.
+pub fn score_sig(line: str, words: Vec<str>) -> u64 {
+    let low = line.ascii_lower_str()
+    let head_end = low.find("(") ?? low.len()
+    let head = low[..head_end].clone()
+    let score: u64 = 0
+    for w in words {
+        if head.contains(w) {
+            score += 3
+            if head.ends_with(".$w") || head.ends_with(" $w") { score += 3 }
+        } else if low.contains(w) {
+            score += 1
+        } else {
+            return 0
+        }
+    }
+    score
+}
+
+pub fn search_sigs(text: str, words: Vec<str>, label: str, mut hits: Vec<Hit>) {
+    for l in text.lines() {
+        if l.is_empty() || l.starts_with("#") || l.starts_with("impl ") { continue }
+        let s = score_sig(l, words)
+        if s > 0 { hits.push(Hit { score: s, text: "$label ${clip(l, 200)}" }) }
+    }
+}
+
+/// Searches the project, std and first-party packages for matching signatures.
+pub fn find_api(p: Project, t: Toolchain, query: str, limit: u64) -> str needs { std.sys.Fs } {
+    let words = query.ascii_lower_str().split_whitespace()
+    if words.is_empty() { return "usage: borch find WORD...\n" }
+    let hits: Vec<Hit> = []
+    for f in sources(p.root) {
+        if is_test_file(f) { continue }
+        for d in outline(read_or_empty(p.path(f))) {
+            let s = score_sig(d, words)
+            if s > 0 { hits.push(Hit { score: s + 4, text: "$f $d" }) }
+        }
+    }
+    if !t.skill.is_empty() {
+        search_sigs(read_or_empty(join(t.skill, "std.sig")), words, "std", mut hits)
+        search_sigs(read_or_empty(join(t.skill, "pkg.sig")), words, "pkg", mut hits)
+    }
+    if hits.is_empty() { return "no matches for $query\n" }
+    hits.sort_by { a, b =>
+        if a.score != b.score { b.score.cmp(a.score) } else { a.text.len().cmp(b.text.len()) }
+    }
+    let out = ""
+    let shown = if hits.len() < limit { hits.len() } else { limit }
+    for k in 0..shown { out.push("${hits[k].text}\n") }
+    if hits.len() > shown { out.push("... ${hits.len() - shown} more; add a word to narrow\n") }
+    out
+}

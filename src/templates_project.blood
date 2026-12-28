@@ -1,0 +1,179 @@
+namespace borch
+
+pub fn tpl_workspace() -> str {
+    r#"Workspace {
+    members: ["packages/*", "apps/*"]
+    toolchain: "{{BLOOD}}"
+}
+"#
+}
+
+pub fn tpl_core_package() -> str {
+    r#"Package {
+    name: "{{NS}}.core"
+    version: "0.1.0"
+    caps: []
+}
+"#
+}
+
+pub fn tpl_app_package() -> str {
+    r#"Package {
+    name: "{{NS}}"
+    version: "0.1.0"
+    entry: "{{ENTRY}}"
+    caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "{{NS}}.core", source: .Path { path: "../../packages/core" }, caps: [] }
+    ]
+}
+"#
+}
+
+pub fn tpl_core_source() -> str {
+    r#"namespace {{NS}}.core.greeting
+
+/// Builds the greeting for `name`.
+pub fn message(name: str) -> str {
+    "hello from $name\n"
+}
+"#
+}
+
+pub fn tpl_core_tests() -> str {
+    r#"namespace {{NS}}.core.greeting
+
+test "message greets by name" {
+    assert message("{{NAME}}") == "hello from {{NAME}}\n"
+}
+
+test "message keeps any name length" (seed: u64, mut random: std.Tape) {
+    let name = "x".repeat(random.pick(64))
+    assert message(name).len() == "hello from \n".len() + name.len()
+}
+"#
+}
+
+pub fn tpl_app_source() -> str {
+    r#"namespace {{NS}}
+
+/// Prints the greeting for the first argument, or for this project.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let name = if args.len() > 0 { args[0].clone() } else { "{{NAME}}" }
+    try {
+        std.sys.Stdio.write_out({{NS}}.core.greeting.message(name))?
+        0
+    } catch {
+        std.sys.IoError { kind } => {
+            std.sys.Stdio.eprintln("cannot write output: ${kind.message()}")
+            1
+        }
+    }
+}
+"#
+}
+
+pub fn tpl_app_tests() -> str {
+    r#"namespace {{NS}}
+
+test "main greets the project by default" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "hello from {{NAME}}\n"
+    }
+}
+
+test "main greets the first argument" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("ada")
+        assert main() == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "hello from ada\n"
+    }
+}
+"#
+}
+
+pub fn tpl_integration_tests() -> str {
+    r#"namespace {{NS}}.integration
+
+@tag("integration")
+test "app runs end to end" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        assert {{NS}}.main() == 0
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}
+"#
+}
+
+pub fn tpl_gitignore() -> str {
+    r#".blood/
+/dist/
+.borch/local/
+.borch/errors.md
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+.DS_Store
+"#
+}
+
+pub fn tpl_editorconfig() -> str {
+    r#"root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml,json}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+"#
+}
+
+pub fn tpl_readme() -> str {
+    r#"# {{NAME}}
+
+A Blood project set up by borch.
+
+## Layout
+
+- `apps/{{NAME}}/src`: program entry and host wiring
+- `apps/{{NAME}}/tests`: integration tests
+- `packages/core/src`: pure logic with no host access
+- `docs`: project conventions
+
+## Commands
+
+```sh
+blood run {{ENTRY}}
+blood test
+blood build {{ENTRY}} -o dist/{{NAME}}
+```
+"#
+}
+
+pub fn tpl_launcher() -> str {
+    r#"#!/bin/sh
+# Runs borch from the project root.
+cd "$(dirname "$0")/.." || exit 1
+if command -v borch >/dev/null 2>&1; then exec borch "$@"; fi
+if [ -f .borch/local/bin ]; then
+  bin=$(cat .borch/local/bin)
+  if [ -x "$bin" ]; then exec "$bin" "$@"; fi
+fi
+echo "borch is not installed on this machine" >&2
+exit 127
+"#
+}

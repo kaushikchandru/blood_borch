@@ -1,0 +1,319 @@
+namespace borch
+
+/// One problem tied to a place in the source.
+pub struct Issue {
+    pub kind: str
+    pub code: str
+    pub message: str
+    pub file: str = ""
+    pub line: u64 = 0
+    pub col: u64 = 0
+    pub fix: str = ""
+}
+
+pub fn Issue.where(i: Issue) -> str {
+    if i.file.is_empty() { return "" }
+    if i.line == 0 { return i.file.clone() }
+    if i.col == 0 { return "${i.file}:${i.line}" }
+    "${i.file}:${i.line}:${i.col}"
+}
+
+/// Parses `path.blood:line[:col]` at the start of `s`.
+pub fn parse_location(s: str) -> Option<(str, u64, u64)> {
+    let ext = s.find(".blood:") catch { NotFound { .. } => return .None }
+    let file = s[..(ext + 6)].clone()
+    let rest = s[(ext + 7)..].clone()
+    let parts = rest.split(":")
+    let line_text = leading_digits(parts[0])
+    if line_text.is_empty() { return .None }
+    let col: u64 = if parts.len() > 1 && line_text.len() == parts[0].len() { num(leading_digits(parts[1])) } else { 0 }
+    .Some((file, num(line_text), col))
+}
+
+pub fn leading_digits(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    s[..i].clone()
+}
+
+/// Parses one `blood check` diagnostic.
+pub fn parse_diagnostic(text: str) -> Issue {
+    let lines = text.lines()
+    if lines.is_empty() { return Issue { kind: "error", code: "unknown", message: text.clone() } }
+    let head = lines[0].trim()
+    let code = "error"
+    let message = head.clone()
+    let file = ""
+    let line: u64 = 0
+    let col: u64 = 0
+    if (head.find("rejected ") ?? std.u64.MAX) != std.u64.MAX {
+        let at = head.find("rejected ") ?? 0
+        let body = head[(at + 9)..]
+        if (try body.split_once(": ")) is .Ok(p) {
+            code = p.before.clone()
+            message = p.after.clone()
+        }
+    }
+    if (message.rfind(" at ") ?? std.u64.MAX) != std.u64.MAX {
+        let at = message.rfind(" at ") ?? 0
+        if parse_location(message[(at + 4)..]) is .Some(loc) {
+            file = loc.0.clone()
+            line = loc.1
+            col = loc.2
+            message = message[..at].clone()
+        }
+    }
+    let fix = ""
+    for l in lines {
+        let t = l.trim()
+        if file.is_empty() && t.starts_with("--> ") {
+            if parse_location(t[4..]) is .Some(loc) {
+                file = loc.0.clone()
+                line = loc.1
+                col = loc.2
+            }
+        }
+        if t.starts_with("hint: ") && fix.is_empty() { fix = clip(t[6..].clone(), 200) }
+    }
+    Issue { kind: "error", code, message, file, line, col, fix }
+}
+
+/// Parses a host refusal such as `/root/workspace.blood: 2:1: expected ...`.
+pub fn parse_refusal(code: str, message: str, root: str) -> Issue {
+    let issue = Issue { kind: "error", code: code.clone(), message: message.clone() }
+    if (message.find(".blood: ") ?? std.u64.MAX) != std.u64.MAX {
+        let at = message.find(".blood: ") ?? 0
+        let path = message[..(at + 6)]
+        let rest = message[(at + 8)..]
+        let parts = rest.clone().splitn(":", 3)
+        if parts.len() == 3 && is_digits(parts[0]) && is_digits(parts[1]) {
+            let prefix = "$root/"
+            issue.file = path.strip_prefix(prefix) ?? path.clone()
+            issue.line = num(parts[0])
+            issue.col = num(parts[1])
+            issue.message = parts[2].trim()
+        }
+    }
+    issue
+}
+
+pub fn check_issues(json: str, root: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let c = std.json.Cursor.new(json)
+    let diags = c.get_field("diagnostics") ?? .None
+    if diags is .Some(list) {
+        let items = list.decode<Vec<str>>() ?? []
+        for d in items { out.push(parse_diagnostic(d)) }
+    }
+    let err = c.str_or("error", "") ?? ""
+    if !err.is_empty() {
+        let msg = c.str_or("message", err) ?? err.clone()
+        out.push(parse_refusal(err, msg, root))
+    }
+    out
+}
+
+pub fn lint_issues(json: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let c = std.json.Cursor.new(json)
+    let .Some(list) = c.get_field("findings") ?? .None else { return out }
+    let it = list
+    while (it.next_elem() ?? .None) is .Some(f) {
+        let severity = f.str_or("severity", "warning") ?? "warning"
+        let issue = Issue {
+            kind: severity
+            code: f.str_or("rule", "lint") ?? "lint"
+            message: f.str_or("message", "") ?? ""
+            fix: f.str_or("suggestion", "") ?? ""
+        }
+        if (f.get_field("span") ?? .None) is .Some(span) {
+            issue.file = span.str_or("file", "") ?? ""
+            issue.line = span.u64_or("line", 0) ?? 0
+            issue.col = span.u64_or("col", 0) ?? 0
+        }
+        out.push(move issue)
+    }
+    out
+}
+
+/// Finds the first `file.blood:line` inside free text.
+pub fn find_location(text: str) -> Option<(str, u64, u64)> {
+    let ext = text.find(".blood:") catch { NotFound { .. } => return .None }
+    let start = ext
+    while start > 0 {
+        let b = text.byte(start - 1)
+        if b == ' ' || b == '(' || b == '\n' || b == '\'' || b == '"' || b == '[' { break }
+        start -= 1
+    }
+    parse_location(text[start..])
+}
+
+pub fn test_issues(json: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let c = std.json.Cursor.new(json)
+    let .Some(list) = c.get_field("choices") ?? .None else { return out }
+    let it = list
+    while (it.next_elem() ?? .None) is .Some(ch) {
+        let name = ch.str_or("name", "") ?? ""
+        let refusal = ch.str_or("refusal", "") ?? ""
+        if !refusal.is_empty() {
+            out.push(Issue { kind: "test", code: "refused", message: "$name: $refusal" })
+            continue
+        }
+        let .Some(obs) = ch.get_field("observation") ?? .None else { continue }
+        let stop = obs.str_or("stop", "") ?? ""
+        if stop == "Complete" || stop.is_empty() { continue }
+        let detail = obs.str_or("detail", "") ?? ""
+        let flat = std.text.join([l.trim() for l in detail.lines() if !l.trim().is_empty()], " ")
+        let rerun = obs.str_or("rerun", "") ?? ""
+        let issue = Issue { kind: "test", code: stop.ascii_lower_str(), message: clip("$name: $flat", 400) }
+        if find_location(detail) is .Some(loc) {
+            issue.file = loc.0.clone()
+            issue.line = loc.1
+            issue.col = loc.2
+        }
+        if !rerun.is_empty() { issue.fix = "rerun with $rerun" }
+        out.push(move issue)
+    }
+    out
+}
+
+/// Reads the fix column of the toolchain's `errors.md`.
+pub fn fix_table(skill: str) -> Map<str, str> needs { std.sys.Fs } {
+    let table: Map<str, str> = []
+    if skill.is_empty() { return table }
+    let text = read_or_empty(join(skill, "references/errors.md"))
+    for line in text.lines() {
+        if !line.starts_with("| `") { continue }
+        let cells = line.split(" | ")
+        if cells.len() < 3 { continue }
+        let code = cells[0].trim_matches("| `")
+        let fix = cells[cells.len() - 1].trim_matches(" |")
+        table.insert(move code, move fix)
+    }
+    table
+}
+
+pub fn rank(i: Issue) -> u64 {
+    if i.code == "syntax_error" || i.code == "unclosed_delimiter" || i.code == "unterminated_string" || i.code == "old_syntax" { return 0 }
+    if i.kind == "error" && i.code != "unbound_name" { return 1 }
+    if i.kind == "error" { return 2 }
+    if i.kind == "test" { return 3 }
+    if i.kind == "advice" { return 5 }
+    4
+}
+
+pub fn order_issues(mut issues: Vec<Issue>) {
+    issues.sort_by { a, b => rank(a).cmp(rank(b)) }
+}
+
+/// Collects issues from `blood check`.
+pub fn collect_check(t: Toolchain, root: str) -> Vec<Issue> needs { Io } fails { Fail } {
+    let r = t.call(["--json", "check", "--all-errors"], root)?
+    if r.ok() { return [] }
+    let issues = check_issues(r.out, root)
+    if issues.is_empty() { issues.push(Issue { kind: "error", code: "check_failed", message: clip(r.text().trim(), 400) }) }
+    let table = fix_table(t.skill)
+    for i in mut issues {
+        if i.fix.is_empty() { i.fix = table.lookup_str(i.code) ?? "" }
+    }
+    order_issues(mut issues)
+    issues
+}
+
+pub fn collect_lint(t: Toolchain, root: str) -> Vec<Issue> needs { Io } fails { Fail } {
+    let r = t.call(["--json", "lint"], root)?
+    let issues = lint_issues(r.out)
+    if !r.ok() && issues.is_empty() { issues.push(Issue { kind: "warning", code: "lint_failed", message: clip(r.text().trim(), 400) }) }
+    issues
+}
+
+pub fn collect_tests(t: Toolchain, root: str) -> (Vec<Issue>, u64) needs { Io } fails { Fail } {
+    let r = t.call(["--json", "test"], root)?
+    let c = std.json.Cursor.new(r.out)
+    let passed = c.u64_or("passed", 0) ?? 0
+    if r.ok() { return ([], passed) }
+    let issues = test_issues(r.out)
+    if issues.is_empty() {
+        if r.code == 2 && r.text().contains("listed=0") { return ([], 0) }
+        issues = check_issues(r.out, root)
+    }
+    if issues.is_empty() { issues.push(Issue { kind: "test", code: "test_failed", message: clip(r.text().trim(), 400) }) }
+    (move issues, passed)
+}
+
+/// Renders the source around an issue with a caret under the column.
+pub fn excerpt(source: str, line: u64, col: u64) -> str {
+    let lines = source.lines()
+    if line == 0 || line > lines.len() { return "" }
+    let first = if line > 2 { line - 2 } else { 1 }
+    let last = if line + 2 < lines.len() { line + 2 } else { lines.len() }
+    let width = std.text.decimal_len(last)
+    let out = ""
+    for n in first..=last {
+        let gutter = "${" ".repeat(width - std.text.decimal_len(n))}$n"
+        let mark = if n == line { ">" } else { " " }
+        let body = lines[n - 1]
+        out.push("$mark $gutter | ${clip(body, 160)}\n")
+        if n == line && col > 0 {
+            let pad = ""
+            let upto = if col - 1 < body.len() { col - 1 } else { body.len() }
+            for k in 0..upto {
+                let b = body.byte(k)
+                if b == '\t' { pad.push_byte('\t') } else if (b & 0xC0) != 0x80 { pad.push_byte(' ') }
+            }
+            out.push("  ${" ".repeat(width)} | $pad^\n")
+        }
+    }
+    out
+}
+
+pub fn render_issue(root: str, i: Issue, n: u64) -> str needs { std.sys.Fs } {
+    let out = "$n. ${i.kind} ${i.code}"
+    let loc = i.where()
+    if !loc.is_empty() { out.push("  $loc") }
+    out.push("\n   ${i.message}\n")
+    if i.line > 0 {
+        let src = read_or_empty(join(root, i.file))
+        out.push(excerpt(src, i.line, i.col))
+    }
+    if !i.fix.is_empty() { out.push("   fix: ${i.fix}\n") }
+    out
+}
+
+pub fn render_issues(root: str, issues: Vec<Issue>, limit: u64) -> str needs { std.sys.Fs } {
+    let out = "${issues.len()} issue(s)\n"
+    let shown = if issues.len() < limit { issues.len() } else { limit }
+    for k in 0..shown {
+        out.push("\n")
+        out.push(render_issue(root, issues[k], k + 1))
+    }
+    if issues.len() > shown {
+        out.push("\n${issues.len() - shown} more in .borch/errors.md\n")
+    }
+    out
+}
+
+/// Writes the full error view to `.borch/errors.md`.
+pub fn write_error_view(root: str, issues: Vec<Issue>) needs { std.sys.Fs } fails { Fail } {
+    let out = "# Errors\n\n"
+    if issues.is_empty() {
+        out.push("No issues.\n")
+    } else {
+        for k in 0..issues.len() {
+            let i = issues[k].clone()
+            let loc = i.where()
+            if loc.is_empty() {
+                out.push("- ${k + 1}. ${i.kind} `${i.code}`\n")
+            } else {
+                out.push("- ${k + 1}. [$loc](../${i.file}#L${i.line}) ${i.kind} `${i.code}`\n")
+            }
+        }
+        for k in 0..issues.len() {
+            out.push("\n```text\n")
+            out.push(render_issue(root, issues[k], k + 1))
+            out.push("```\n")
+        }
+    }
+    write(join(root, ".borch/errors.md"), out)?
+}

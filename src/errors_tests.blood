@@ -1,0 +1,33 @@
+namespace borch
+
+test "parse_diagnostic reads code, message and location" {
+    let i = parse_diagnostic("[check] rejected type_mismatch: expected `u64`, found `str` (a.bad) at src/main.blood:15:23 (expr 0)\n  --> src/main.blood:15:23")
+    assert i.code == "type_mismatch"
+    assert i.where() == "src/main.blood:15:23"
+    assert i.message == "expected `u64`, found `str` (a.bad)"
+}
+
+test "parse_refusal locates manifest errors" {
+    let i = parse_refusal("workspace_refused", "/r/workspace.blood: 2:1: expected a name", "/r")
+    assert i.where() == "workspace.blood:2:1"
+    assert i.message == "expected a name"
+}
+
+test "test_issues reports failed tests" {
+    let json = r#"{"choices":[{"name":"a.b","refusal":"","observation":{"stop":"Failed","detail":"assert failed in a:a.b (src/a_tests.blood:4)\n1 != 2","rerun":""}}]}"#
+    let got = test_issues(json)
+    assert got.len() == 1
+    assert got[0].where() == "src/a_tests.blood:4"
+}
+
+test "excerpt marks the error column" {
+    let out = excerpt("one\ntwo\nthree\n", 2, 2)
+    assert out.contains("> 2 | two\n")
+    assert out.contains("    |  ^\n")
+}
+
+test "order_issues puts syntax errors first" {
+    let xs: Vec<Issue> = [Issue { kind: "error", code: "unbound_name", message: "" }, Issue { kind: "error", code: "syntax_error", message: "" }]
+    order_issues(mut xs)
+    assert xs[0].code == "syntax_error"
+}

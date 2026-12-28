@@ -1,0 +1,63 @@
+namespace borch
+
+test "agent error response round trips as JSON" {
+    let response = std.json.decode<AgentErrorResponse>(agent_error("invalid task", "task"))?
+    assert !response.success
+    assert response.command == "task"
+    assert response.exit_code == 2
+    assert response.error.code == "COMMAND_OR_ENVIRONMENT_ERROR"
+    assert response.error.message == "invalid task"
+}
+
+test "agent task response exposes the task contract" {
+    let plan = Plan { goal: "add pricing", tasks: [] }
+    let _ = plan.add("calculate total", "total multiplies quantity", ["src/price.blood"], [])?
+    let encoded = agent_task(plan, 0, "inspect")
+    let response = std.json.decode<AgentTaskResponse>(encoded)?
+    assert response.success
+    assert response.command == "inspect"
+    assert response.data.goal == "add pricing"
+    assert response.data.task.id == 1
+    assert response.data.task.title == "calculate total"
+    assert response.data.task.proof == "total multiplies quantity"
+    assert response.data.task.files.contains("src/price.blood")
+}
+
+test "agent plan response omits internal task fingerprint" {
+    let plan = Plan { goal: "add pricing", tasks: [] }
+    let _ = plan.add("calculate total", "total multiplies quantity", ["src/price.blood"], [ ])?
+    let response = std.json.decode<AgentPlanResponse>(agent_plan(plan))?
+    assert response.success
+    assert response.data.goal == "add pricing"
+    assert response.data.tasks.len() == 1
+    assert response.data.tasks[0].dependencies.is_empty()
+}
+
+test "agent capabilities describe the supported protocol" {
+    let response = std.json.decode<AgentCapabilitiesResponse>(agent_capabilities())?
+    assert response.success
+    assert response.command == "capabilities"
+    assert response.data.protocol_version == "0.1"
+    assert response.data.json_commands.contains("next")
+    assert response.data.json_commands.contains("inspect")
+    assert response.data.json_commands.contains("verify")
+    assert response.data.json_commands.contains("done")
+    assert response.data.json_commands.contains("retry")
+}
+
+
+test "agent verification response distinguishes verification from completion" {
+    let response = std.json.decode<AgentVerifyResponse>(agent_verify("verify", 7, true, false, "passed"))?
+    assert response.success
+    assert response.command == "verify"
+    assert response.data.task_id == 7
+    assert response.data.passed
+    assert !response.data.completed
+}
+
+test "agent retry response reports reopened tasks" {
+    let response = std.json.decode<AgentRetryResponse>(agent_retry(1, 4))?
+    assert response.success
+    assert response.data.reopened == 1
+    assert response.data.task_id == 4
+}

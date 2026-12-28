@@ -1,0 +1,53 @@
+namespace borch
+
+pub fn is_test_file(path: str) -> bool { path.ends_with("_tests.blood") }
+
+/// Checks one source file against the naming and test conventions.
+pub fn file_conventions(path: str, text: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let name = base_name(path)
+    let stem = name.strip_suffix(".blood") ?? name.clone()
+    if !is_snake(stem) {
+        out.push(Issue { kind: "convention", code: "file_name", message: "$name is not snake_case", file: path.clone(), line: 1, fix: "rename it to ${kebab(stem).replace("-", "_")}.blood" })
+    }
+    if stem == "tests" || stem.ends_with("_test") || stem.ends_with("_spec") || stem.starts_with("test_") {
+        out.push(Issue { kind: "convention", code: "test_file_name", message: "$name does not follow <module>_tests.blood", file: path.clone(), line: 1, fix: "rename it to <module>_tests.blood" })
+    }
+    let lines = text.lines()
+    let in_block = false
+    for k in 0..lines.len() {
+        let l = lines[k].clone()
+        let t = l.trim()
+        let quotes = l.count("\"\"\"")
+        if in_block || quotes > 0 {
+            if quotes % 2 == 1 { in_block = !in_block }
+            continue
+        }
+        if l.starts_with("test \"") {
+            if !is_test_file(path) {
+                out.push(Issue { kind: "convention", code: "inline_test", message: "test is outside a test file", file: path.clone(), line: k + 1, col: 1, fix: "move it to ${stem}_tests.blood" })
+            }
+            let body = l[6..].clone()
+            let end = body.find("\"") ?? body.len()
+            let title = body[..end].clone()
+            if !title.is_empty() && std.text.is_ascii_upper(title.byte(0)) {
+                out.push(Issue { kind: "convention", code: "test_title", message: "test title starts with a capital", file: path.clone(), line: k + 1, col: 7, fix: "use \"<subject> <behavior>\" in lowercase" })
+            }
+        }
+        if l.starts_with("fn ") || l.starts_with("struct ") || l.starts_with("enum ") {
+            out.push(Issue { kind: "convention", code: "visibility", message: "item has no visibility", file: path.clone(), line: k + 1, col: 1, fix: "add pub or priv" })
+        }
+        if t.starts_with("pub fn bench_") && !stem.ends_with("_bench") {
+            out.push(Issue { kind: "convention", code: "bench_file_name", message: "benchmark is outside a bench file", file: path.clone(), line: k + 1, col: 1, fix: "move it to bench/<module>_bench.blood" })
+        }
+    }
+    out
+}
+
+pub fn collect_conventions(root: str) -> Vec<Issue> needs { std.sys.Fs } {
+    let out: Vec<Issue> = []
+    for f in sources(root) {
+        out.append_move(file_conventions(f, read_or_empty(join(root, f))))
+    }
+    out
+}

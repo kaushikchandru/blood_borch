@@ -1,0 +1,66 @@
+namespace borch
+
+/// Asks yes/no questions and keeps unread input between them.
+pub struct Prompt {
+    pub auto: bool
+    pub pending: str = ""
+    pub eof: bool = false
+}
+
+pub fn Prompt.new(auto: bool) -> Prompt { Prompt { auto } }
+
+/// Parses one answer. Empty input takes `fallback`.
+pub fn parse_answer(line: str, fallback: bool) -> Option<bool> {
+    let a = line.trim().ascii_lower_str()
+    match a {
+        "" => .Some(fallback)
+        "y" => .Some(true)
+        "yes" => .Some(true)
+        "n" => .Some(false)
+        "no" => .Some(false)
+        _ => .None
+    }
+}
+
+pub fn Prompt.next_line(mut p: Prompt) -> Option<str> needs { std.sys.Stdio } fails { Fail } {
+    while true {
+        if (p.pending.find("\n") ?? std.u64.MAX) != std.u64.MAX {
+            let at = p.pending.find("\n") ?? 0
+            let line = p.pending[..at].clone()
+            p.pending = p.pending[(at + 1)..].clone()
+            return .Some(line)
+        }
+        if p.eof {
+            if p.pending.is_empty() { return .None }
+            let line = p.pending.clone()
+            p.pending = ""
+            return .Some(line)
+        }
+        let buf = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in(mut buf) catch {
+            std.sys.IoError { kind } => fail Fail { msg: "cannot read input: ${kind.message()}" }
+        }
+        if n == 0 { p.eof = true } else { p.pending.push(std.text.from_utf8_lossy(buf)) }
+    }
+    .None
+}
+
+/// Asks `question`. With `auto`, takes the default without asking.
+pub fn Prompt.ask(mut p: Prompt, question: str, fallback: bool) -> bool needs { std.sys.Stdio } fails { Fail } {
+    if p.auto {
+        let word = if fallback { "yes" } else { "no" }
+        say("$question $word")
+        return fallback
+    }
+    let hint = if fallback { "[Y/n]" } else { "[y/N]" }
+    while true {
+        emit("$question $hint ")
+        let .Some(line) = p.next_line()? else {
+            say("")
+            fail Fail { msg: "no answer received; run `borch setup --yes` to accept the defaults" }
+        }
+        if parse_answer(line, fallback) is .Some(v) { return v }
+        say("Please answer yes or no.")
+    }
+    fallback
+}

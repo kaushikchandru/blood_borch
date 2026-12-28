@@ -1,0 +1,171 @@
+namespace borch
+
+/// The Blood release this orchestrator was built and tested with.
+pub const BLOOD_VERSION: str = "0.0.25"
+
+pub struct Toolchain {
+    pub blood: str
+    pub version: str
+    pub skill: str
+}
+
+pub fn blood_home() -> str needs { std.sys.Env } {
+    let custom = env("BLOOD_HOME")
+    if !custom.is_empty() { return custom }
+    join(home(), ".blood")
+}
+
+pub fn find_blood() -> str needs { std.sys.Env, std.sys.Fs } {
+    let forced = env("BORCH_BLOOD")
+    if !forced.is_empty() { return forced }
+    let found = which("blood")
+    if !found.is_empty() { return found }
+    let fallback = join(blood_home(), "bin/blood")
+    if exists(fallback) { return fallback }
+    ""
+}
+
+/// Reads `0.0.25` from `blood 0.0.25 (...)`.
+pub fn parse_version(text: str) -> str {
+    let words = text.trim().split_whitespace()
+    if words.len() < 2 || words[0] != "blood" { return "" }
+    words[1].clone()
+}
+
+pub fn skill_dir(blood: str, version: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let real = std.sys.Fs.resolve(blood) ?? blood.clone()
+    let root = parent_of(real)
+    let pinned = join(join(blood_home(), "toolchains/v$version"), "share/skill")
+    if exists(join(pinned, "std.sig")) { return pinned }
+    let beside = join(root, "share/skill")
+    if exists(join(beside, "std.sig")) { return beside }
+    ""
+}
+
+pub fn load_toolchain(cwd: str) -> Toolchain needs { Io } fails { Fail } {
+    let blood = find_blood()
+    if blood.is_empty() { fail Fail { msg: "Blood is not installed; run `borch setup` to install it" } }
+    let r = run(blood, ["--version"], cwd)?
+    let version = parse_version(r.out)
+    if version.is_empty() { fail Fail { msg: "cannot read the Blood version from $blood: ${r.text().trim()}" } }
+    let skill = skill_dir(blood, version)
+    Toolchain { blood, version, skill }
+}
+
+pub fn Toolchain.call(t: Toolchain, args: Vec<str>, cwd: str) -> Ran needs { std.sys.Process } fails { Fail } {
+    run(t.blood, args, cwd)?
+}
+
+pub fn temp_dir(prefix: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Fail } {
+    let base = std.sys.temp_dir()
+    let pid = std.sys.Process.pid()
+    for i in 0..1000u64 {
+        let dir = join(base, "$prefix-$pid-$i")
+        if !exists(dir) {
+            mkdir(dir)?
+            return dir
+        }
+    }
+    fail Fail { msg: "cannot create a temporary directory in $base" }
+}
+
+pub fn remove_tree(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove_tree(path) catch {
+        std.sys.IoError { kind } => warn("could not remove $path: ${kind.message()}")
+    }
+}
+
+pub fn download(url: str, dest: str) needs { std.sys.Process } fails { Fail } {
+    let r = run("curl", ["-fsSL", "--proto", "=https", "--connect-timeout", "10", "--max-time", "20", url.clone(), "-o", dest.clone()], ".")?
+    if !r.ok() { fail Fail { msg: "cannot download $url: ${r.err.trim()}" } }
+}
+
+pub fn upstream(path: str, version: str) -> str {
+    "https://raw.githubusercontent.com/anomalyco/blood/v$version/$path"
+}
+
+/// Installs Blood with the official installer for the supported release.
+pub fn install_blood() needs { Io } fails { Fail } {
+    let dir = temp_dir("borch-install")?
+    defer remove_tree(dir)
+    let script = join(dir, "install.sh")
+    download(upstream("tools/install/install.sh", BLOOD_VERSION), script)?
+    say("Installing Blood $BLOOD_VERSION...")
+    let code = run_live("sh", [script.clone(), "--version", BLOOD_VERSION.clone()], dir)?
+    if code != 0 { fail Fail { msg: "the Blood installer failed with exit code $code" } }
+}
+
+/// Finds an editor command that can install `.vsix` extensions.
+pub fn find_editor() -> str needs { std.sys.Env, std.sys.Fs } {
+    let forced = env("BORCH_EDITOR")
+    if !forced.is_empty() { return forced }
+    for name in ["cursor", "code", "windsurf", "codium"] {
+        let found = which(name)
+        if !found.is_empty() { return found }
+    }
+    if std.os.target() is .MacOs {
+        for app in ["Cursor.app/Contents/Resources/app/bin/cursor", "Visual Studio Code.app/Contents/Resources/app/bin/code", "Windsurf.app/Contents/Resources/app/bin/windsurf", "VSCodium.app/Contents/Resources/app/bin/codium"] {
+            let path = join("/Applications", app)
+            if exists(path) { return path }
+        }
+    }
+    ""
+}
+
+pub fn vsix_manifest(version: str) -> str {
+    fill(r#"<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Language="en-US" Id="blood" Version="{{V}}" Publisher="anomalyco"/>
+    <DisplayName>Blood</DisplayName>
+    <Description xml:space="preserve">Blood language support</Description>
+  </Metadata>
+  <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
+  <Dependencies/>
+  <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/></Assets>
+</PackageManifest>
+"#, [("V", version.clone())])
+}
+
+pub fn vsix_types() -> str {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension=".json" ContentType="application/json"/>
+  <Default Extension=".vsixmanifest" ContentType="text/xml"/>
+  <Default Extension=".md" ContentType="text/markdown"/>
+  <Override PartName="/extension/LICENSE" ContentType="text/plain"/>
+</Types>
+"#
+}
+
+/// Packages the official Blood editor extension and installs it.
+pub fn install_editor(editor: str, version: str) needs { Io } fails { Fail } {
+    let listed = run(editor, ["--list-extensions"], ".")?
+    if listed.ok() && listed.out.lines().contains("anomalyco.blood") {
+        say("Blood editor plugin is already installed.")
+        return
+    }
+    let dir = temp_dir("borch-editor")?
+    defer remove_tree(dir)
+    let ext = join(dir, "extension")
+    mkdir(ext)?
+    for f in ["package.json", "blood.tmLanguage.json", "language-configuration.json", "README.md", "LICENSE"] {
+        download(upstream("editors/textmate/$f", version), join(ext, f))?
+    }
+    let pkg = read(join(ext, "package.json"))?
+    let ext_version = json_str(pkg, "version")
+    if ext_version.is_empty() { fail Fail { msg: "the Blood editor extension has no version" } }
+    write(join(dir, "extension.vsixmanifest"), vsix_manifest(ext_version))?
+    write(join(dir, "[Content_Types].xml"), vsix_types())?
+    let z = run("zip", ["-qr", "blood.vsix", "[Content_Types].xml", "extension.vsixmanifest", "extension"], dir)?
+    if !z.ok() { fail Fail { msg: "cannot package the editor plugin: ${z.text().trim()}" } }
+    let r = run(editor, ["--install-extension", join(dir, "blood.vsix")], dir)?
+    if !r.ok() { fail Fail { msg: "cannot install the editor plugin: ${r.text().trim()}" } }
+    say("Installed the Blood editor plugin. Reload the editor window to use it.")
+}
+
+/// Reads a top-level string field from a JSON object, or "" when absent.
+pub fn json_str(text: str, key: str) -> str {
+    let c = std.json.Cursor.new(text)
+    c.str_or(key, "") ?? ""
+}

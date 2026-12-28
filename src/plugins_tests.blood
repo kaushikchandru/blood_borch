@@ -1,0 +1,33 @@
+namespace borch
+
+test "catalog lists dependencies before dependents" {
+    let all = catalog()
+    for i in 0..all.len() {
+        for r in all[i].deps {
+            assert (plugin_index(all, r) ?? all.len()) < i
+        }
+    }
+}
+
+test "resolve_plugins adds required plugins in order" {
+    let got = resolve_plugins(catalog(), ["rules"])
+    assert std.text.join(got, ",") == "structure,context,errors,rules"
+}
+
+test "choose_plugins pulls in declined dependencies" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("n\nn\nn\nn\nn\ny\nn\n")
+        let p = Prompt.new(false)
+        let got = choose_plugins(mut p, [])?
+        assert std.text.join(got, ",") == "structure,context,errors,rules"
+    }
+}
+
+test "choose_plugins keeps installed plugins" {
+    provide { std.sys.Stdio.Capture } {
+        let p = Prompt.new(true)
+        let got = choose_plugins(mut p, ["structure", "editor"])?
+        assert got.len() == catalog().len()
+        assert !std.sys.Stdio.Capture.stdout_text()?.contains("editor plugin")
+    }
+}

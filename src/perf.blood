@@ -1,0 +1,113 @@
+namespace borch
+
+/// Finds likely avoidable copies in one file.
+pub fn copy_hints(path: str, text: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let lines = text.lines()
+    let loop_depth: u64 = 0
+    let depth: u64 = 0
+    let loops: Vec<u64> = []
+    for k in 0..lines.len() {
+        let l = lines[k].clone()
+        let t = l.trim()
+        if t.starts_with("//") { continue }
+        if t.contains(".append_cloned(") {
+            out.push(Issue { kind: "perf", code: "append_cloned", message: "append_cloned copies every item", file: path.clone(), line: k + 1, col: (l.find(".append_cloned(") ?? 0) + 1, fix: "use append_move when the source is no longer needed" })
+        }
+        if t.contains(".get_cloned(") {
+            out.push(Issue { kind: "perf", code: "get_cloned", message: "get_cloned copies the value", file: path.clone(), line: k + 1, col: (l.find(".get_cloned(") ?? 0) + 1, fix: "use get_view if a borrow is enough" })
+        }
+        if t.contains(".to_str()?.clone()") || t.contains(".to_str().clone()") {
+            out.push(Issue { kind: "perf", code: "redundant_clone", message: "to_str already returns an owned value", file: path.clone(), line: k + 1, col: (l.find(".clone()") ?? 0) + 1, fix: "drop .clone()" })
+        }
+        let starts_loop = t.starts_with("for ") || t.starts_with("while ") || t.starts_with("loop ") || t.starts_with("loop{")
+        if loop_depth > 0 && t.contains(".clone()") && !t.contains(".push(") && !t.contains(".insert(") {
+            out.push(Issue { kind: "perf", code: "clone_in_loop", message: "clone inside a loop", file: path.clone(), line: k + 1, col: (l.find(".clone()") ?? 0) + 1, fix: "borrow the value or hoist the copy out of the loop" })
+        }
+        let opens = l.count("{")
+        let closes = l.count("}")
+        if starts_loop && opens > closes {
+            loops.push(depth)
+            loop_depth += 1
+        }
+        depth += opens
+        depth = if closes > depth { 0 } else { depth - closes }
+        while loops.len() > 0 && depth <= loops[loops.len() - 1] {
+            let _ = loops.pop() ?? 0
+            loop_depth -= 1
+        }
+    }
+    out
+}
+
+pub fn complexity_report(json: str) -> str {
+    let c = std.json.Cursor.new(json)
+    let .Some(list) = c.get_field("hotspots") ?? .None else { return "" }
+    let out = ""
+    let it = list
+    while (it.next_elem() ?? .None) is .Some(h) {
+        if (h.str_or("metric", "") ?? "") != "cc" { continue }
+        let .Some(defs) = h.get_field("defs") ?? .None else { continue }
+        let d = defs
+        while (d.next_elem() ?? .None) is .Some(f) {
+            let cc = f.u64_or("cc", 0) ?? 0
+            if cc < 10 { continue }
+            let name = f.str_or("name", "") ?? ""
+            let file = f.str_or("file", "") ?? ""
+            out.push("  $name cc=$cc ($file)\n")
+        }
+    }
+    out
+}
+
+pub fn bench_report(json: str) -> str {
+    let c = std.json.Cursor.new(json)
+    let .Some(list) = c.get_field("benchmarks") ?? .None else { return "" }
+    let out = ""
+    let it = list
+    while (it.next_elem() ?? .None) is .Some(b) {
+        let name = b.str_or("name", "") ?? ""
+        let .Some(s) = b.get_field("stats") ?? .None else { continue }
+        let median = std.text.fmt_f64_fixed(s.f64_or("median_ns_per_iter", 0.0) ?? 0.0, 1)
+        let allocs = std.text.fmt_f64_fixed(s.f64_or("allocs_per_iter", 0.0) ?? 0.0, 1)
+        let copies = std.text.fmt_f64_fixed(s.f64_or("buffer_copies_per_iter", 0.0) ?? 0.0, 1)
+        out.push("  $name ${median}ns allocs=$allocs copies=$copies\n")
+    }
+    out
+}
+
+pub fn perf_report(p: Project, t: Toolchain, bench: bool) -> str needs { Io } fails { Fail } {
+    let out = ""
+    let hints: Vec<Issue> = []
+    let benches: u64 = 0
+    for f in sources(p.root) {
+        if is_test_file(f) { continue }
+        let text = read_or_empty(p.path(f))
+        benches += text.count("pub fn bench_")
+        hints.append_move(copy_hints(f, text))
+    }
+    if hints.is_empty() {
+        out.push("copies: none flagged\n")
+    } else {
+        out.push("copies: ${hints.len()} flagged\n")
+        let shown = if hints.len() < 10 { hints.len() } else { 10 }
+        for k in 0..shown {
+            let h = hints[k].clone()
+            out.push("  ${h.where()} ${h.code}: ${h.fix}\n")
+        }
+        if hints.len() > shown { out.push("  ... ${hints.len() - shown} more\n") }
+    }
+    let m = t.call(["--json", "map", "--hotspots", "--limit", "5"], p.root)?
+    let hot = complexity_report(m.out)
+    if hot.is_empty() { out.push("complexity: no function at cc>=10\n") } else { out.push("complexity:\n$hot") }
+    if benches == 0 {
+        out.push("bench: none; add pub fn bench_<name>(mut b: std.perf.Bencher) -> u64\n")
+    } else if bench {
+        let r = t.call(["--json", "bench"], p.root)?
+        let rep = bench_report(r.out)
+        if rep.is_empty() { out.push("bench failed: ${clip(r.text().trim(), 300)}\n") } else { out.push("bench:\n$rep") }
+    } else {
+        out.push("bench: $benches available; run with --bench\n")
+    }
+    out
+}

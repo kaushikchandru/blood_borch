@@ -1,0 +1,186 @@
+namespace borch
+
+pub fn tpl_install_blood() -> str {
+    r#"#!/bin/sh
+# Installs the pinned Blood release over HTTPS.
+set -eu
+ver={{BLOOD}}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL --proto '=https' "https://raw.githubusercontent.com/anomalyco/blood/v$ver/tools/install/install.sh" -o "$tmp/install.sh"
+sh "$tmp/install.sh" --version "$ver"
+if [ -n "${GITHUB_PATH:-}" ]; then echo "$HOME/.blood/bin" >> "$GITHUB_PATH"; fi
+"#
+}
+
+pub fn tpl_ci_script() -> str {
+    r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+blood check --all-errors
+blood lint
+blood test
+"#
+}
+
+pub fn tpl_build_script() -> str {
+    r#"#!/bin/sh
+# Builds the release binary into dist/.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p dist
+out=${1:-dist/{{NAME}}}
+BLOOD_CPU=${BLOOD_CPU:-generic} blood build {{ENTRY}} --release -o "$out"
+echo "built $out"
+"#
+}
+
+pub fn tpl_deploy_script() -> str {
+    r#"#!/bin/sh
+# Copies the release binary to DEPLOY_TARGET (user@host:/path) over SSH.
+set -eu
+cd "$(dirname "$0")/.."
+: "${DEPLOY_TARGET:?set DEPLOY_TARGET to user@host:/path}"
+bin=${1:-dist/{{NAME}}}
+[ -f "$bin" ] || sh scripts/build.sh "$bin"
+host=${DEPLOY_TARGET%%:*}
+dir=${DEPLOY_TARGET#*:}
+name=$(basename "$bin")
+scp -o BatchMode=yes "$bin" "$host:$dir/$name.new"
+ssh -o BatchMode=yes "$host" "chmod +x '$dir/$name.new' && mv -f '$dir/$name.new' '$dir/$name'"
+if [ -n "${DEPLOY_RESTART:-}" ]; then ssh -o BatchMode=yes "$host" "$DEPLOY_RESTART"; fi
+echo "deployed $name to $DEPLOY_TARGET"
+"#
+}
+
+pub fn tpl_ci_workflow() -> str {
+    r#"name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: sh scripts/install-blood.sh
+      - name: Check, lint and test
+        run: sh scripts/ci.sh
+{{BUILD_STEP}}
+"#
+}
+
+pub fn tpl_ci_build_step() -> str {
+    r#"      - name: Build
+        run: sh scripts/build.sh
+"#
+}
+
+pub fn tpl_release_workflow() -> str {
+    r#"name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: sh scripts/install-blood.sh
+      - name: Check, lint and test
+        run: sh scripts/ci.sh
+      - name: Build
+        run: sh scripts/build.sh dist/{{NAME}}-${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --generate-notes *
+
+  deploy:
+    needs: publish
+    if: vars.DEPLOY_TARGET != ''
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist
+      - name: Deploy
+        env:
+          DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
+          DEPLOY_RESTART: ${{ vars.DEPLOY_RESTART }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          mv dist/{{NAME}}-linux-x86_64 dist/{{NAME}}
+          sh scripts/deploy.sh dist/{{NAME}}
+"#
+}
+
+pub fn tpl_deploy_doc() -> str {
+    r#"# Deployment
+
+- `ci.yml` checks, lints and tests every push to `main` and every pull request.
+- Run the same steps locally with `sh scripts/ci.sh`.
+{{RELEASE_NOTES}}
+"#
+}
+
+pub fn tpl_release_notes() -> str {
+    r#"- Push a tag such as `v0.1.0` to build release binaries and publish a GitHub release.
+- To deploy, set the repository variable `DEPLOY_TARGET` to `user@host:/path`, and the secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOSTS`.
+- Optionally set `DEPLOY_RESTART` to a command that restarts the service on the host.
+- Deploy by hand with `DEPLOY_TARGET=user@host:/path sh scripts/deploy.sh`.
+"#
+}

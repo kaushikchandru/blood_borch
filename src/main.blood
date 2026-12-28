@@ -1,0 +1,337 @@
+namespace borch
+
+pub fn usage() -> str {
+    r#"borch: orchestrates Blood work for developers and AI agents
+
+  borch [setup] [DIR] [--yes]   set up a project with yes/no questions
+  borch plan ["GOAL"] [--force] [--json] start a plan, or show progress
+  borch task "TITLE" (--test "TEST TITLE" | --no-test) [--file F]... [--after N]... [--json]
+  borch next [--json]                 start the next ready task
+  borch inspect ID [--json]           inspect a task contract
+  borch doctor [--json]               diagnose the Blood environment
+  borch capabilities --json           discover the agent protocol
+  borch verify [ID] [--json]           verify the active task without completing it
+  borch done [--force] [--json]       verify and complete the active task
+  borch retry [ID] [--json]           reopen blocked tasks (optionally one ID)
+  borch context [FILE] [--budget N] [--json] compact project or file summary
+  borch find WORD... [--limit N]      search project, std and package APIs
+  borch check [--limit N]             check, conventions, lint and tests
+  borch errors [--limit N]            show errors at their place in the code
+  borch perf [--bench]                performance report
+  borch status [--json]               list installed plugins
+  add --json to supported commands for machine-readable output
+"#
+}
+
+/// Runs every verification step and reports the result. With `mid_plan`, code that
+/// nothing calls yet is noted instead of refused, since a later task may use it.
+pub fn check_project(p: Project, t: Toolchain, limit: u64, mid_plan: bool, quiet: bool) -> u8 needs { Io } fails { Fail } {
+    let issues = collect_check(t, p.root)?
+    let passed: u64 = 0
+    if issues.is_empty() {
+        if p.has("naming") { issues.append_move(collect_conventions(p.root)) }
+        let lint = collect_lint(t, p.root)?
+        for i in move lint {
+            if i.kind == "advice" { continue }
+            if mid_plan && i.code == "unwired_export" {
+                if !quiet { say("note: ${i.where()} is not used yet; a later task must use it") }
+                continue
+            }
+            issues.push(move i)
+        }
+        let res = collect_tests(t, p.root)?
+        passed = res.1
+        issues.append_move(move res.0)
+        order_issues(mut issues)
+    }
+    if exists(p.path(".borch")) { write_error_view(p.root, issues)? }
+    if issues.is_empty() {
+        if !quiet { say("ok: check, lint and $passed tests passed") }
+        return 0
+    }
+    if !quiet { emit(render_issues(p.root, issues, limit)) }
+    1
+}
+
+pub fn show_errors(p: Project, t: Toolchain, limit: u64) -> u8 needs { Io } fails { Fail } {
+    let issues = collect_check(t, p.root)?
+    if issues.is_empty() {
+        issues.append_move(collect_lint(t, p.root)?)
+        let res = collect_tests(t, p.root)?
+        issues.append_move(move res.0)
+        order_issues(mut issues)
+    }
+    write_error_view(p.root, issues)?
+    if issues.is_empty() {
+        say("ok: no errors")
+        return 0
+    }
+    emit(render_issues(p.root, issues, limit))
+    say("\nfull view: .borch/errors.md")
+    1
+}
+
+pub struct Args {
+    pub words: Vec<str> = []
+    pub yes: bool = false
+    pub bench: bool = false
+    pub force: bool = false
+    pub no_test: bool = false
+    pub json: bool = false
+    pub proof: str = ""
+    pub files: Vec<str> = []
+    pub after: Vec<u64> = []
+    pub budget: u64 = 800
+    pub limit: u64 = 0
+}
+
+pub fn parse_args(raw: Vec<str>) -> Args fails { Fail } {
+    let a = Args {}
+    let i: u64 = 0
+    while i < raw.len() {
+        let s = raw[i].clone()
+        match s {
+            "--yes" => a.yes = true
+            "-y" => a.yes = true
+            "--bench" => a.bench = true
+            "--force" => a.force = true
+            "--no-test" => a.no_test = true
+            "--json" => a.json = true
+            "--test" => {
+                i += 1
+                if i >= raw.len() || raw[i].trim().is_empty() { fail Fail { msg: "--test needs a test title" } }
+                a.proof = raw[i].trim()
+            }
+            "--file" => {
+                i += 1
+                if i >= raw.len() { fail Fail { msg: "--file needs a path" } }
+                a.files.push(raw[i].strip_prefix("./") ?? raw[i].clone())
+            }
+            "--after" => {
+                i += 1
+                if i >= raw.len() || !is_digits(raw[i]) { fail Fail { msg: "--after needs a task number" } }
+                a.after.push(num(raw[i]))
+            }
+            "--budget" => {
+                i += 1
+                if i >= raw.len() || !is_digits(raw[i]) { fail Fail { msg: "--budget needs a number" } }
+                a.budget = num(raw[i])
+            }
+            "--limit" => {
+                i += 1
+                if i >= raw.len() || !is_digits(raw[i]) { fail Fail { msg: "--limit needs a number" } }
+                a.limit = num(raw[i])
+            }
+            _ => {
+                if s.starts_with("-") && s != "-h" && s != "--help" { fail Fail { msg: "unknown option $s" } }
+                a.words.push(s.clone())
+            }
+        }
+        i += 1
+    }
+    a
+}
+
+pub fn current_project() -> (Project, Toolchain) needs { Io } fails { Fail } {
+    let root = find_root(absolute(".")?)
+    if root.is_empty() { fail Fail { msg: "no Blood project here; run `borch setup`" } }
+    let t = load_toolchain(root)?
+    let p = load_project(root, t.version)?
+    (move p, move t)
+}
+
+pub fn dispatch(raw: Vec<str>) -> u8 needs { Io } fails { Fail } {
+    let a = parse_args(raw)?
+    let cmd = if a.words.is_empty() { "setup" } else { a.words[0].clone() }
+    let rest = if a.words.len() > 1 { a.words[1..].to_vec() } else { [] }
+    let first = if rest.is_empty() { "" } else { rest[0].clone() }
+    if cmd == "help" || cmd == "-h" || cmd == "--help" {
+        emit(usage())
+        return 0
+    }
+    if cmd == "setup" { return setup(first, a.yes)? }
+    // Capability discovery is intentionally project-independent so an agent can
+    // discover borch before entering or creating a Blood workspace.
+    if cmd == "capabilities" {
+        if !a.json { fail Fail { msg: "capabilities requires --json" } }
+        emit(agent_capabilities())
+        return 0
+    }
+    let known = ["plan", "task", "next", "inspect", "doctor", "done", "verify", "retry", "context", "find", "check", "errors", "perf", "status"]
+    if !known.any({ k => k == cmd }) {
+        fail Fail { msg: "unknown command $cmd\n${usage()}" }
+    }
+    if cmd == "doctor" {
+        let t = load_toolchain(absolute(".")?)?
+        let root = find_root(absolute(".")?)
+        if root.is_empty() {
+            if a.json {
+                emit(agent_doctor_environment(t, "", false))
+            } else {
+                say("Blood: ${t.version} (${t.blood})")
+                say("Blood skill: ${if t.skill.is_empty() { "not found" } else { t.skill }}")
+                say("project: not inside a Blood project")
+            }
+            return 0
+        }
+        let p = load_project(root, t.version)?
+        if a.json { emit(agent_doctor(p, t)) }
+        else {
+            say("project: ${p.m.name}")
+            say("root: ${p.root}")
+            say("Blood: ${t.version} (${t.blood})")
+            say("Blood skill: ${if t.skill.is_empty() { "not found" } else { t.skill }}")
+        }
+        return 0
+    }
+    let cur = current_project()?
+    let p = move cur.0
+    let t = move cur.1
+    let limit = if a.limit > 0 { a.limit } else { 5 }
+    match cmd {
+        "plan" => {
+            if rest.is_empty() {
+                let plan = load_plan(p)?
+                if a.json { emit(agent_plan(plan)) } else { emit(plan.render()) }
+            } else {
+                start_plan(p, std.text.join(rest, " "), a.force)?
+                if a.json { emit(std.json.encode(AgentTextResponse { success: true, command: "plan", data: AgentTextData { text: "plan started" } })) }
+                else { say("plan started; add tasks with `borch task` then run `borch next`") }
+            }
+            0
+        }
+        "task" => {
+            let plan = load_plan(p)?
+            if a.proof.is_empty() != a.no_test {
+                fail Fail { msg: "name the new test that proves this task with --test \"TEST TITLE\", or pass --no-test" }
+            }
+            if !a.proof.is_empty() && test_exists(p.root, a.proof) {
+                fail Fail { msg: "the test \"${a.proof}\" already exists; name a new one" }
+            }
+            for f in a.files.clone() {
+                if !safe_project_path(p.root, f) { fail Fail { msg: "--file must be a project-relative path without '..' or symlink escapes: $f" } }
+            }
+            let id = plan.add(std.text.join(rest, " "), a.proof, a.files, a.after)?
+            save_plan(p, plan)?
+            if a.json {
+                emit(std.json.encode(AgentTaskAddedResponse { success: true, command: "task", data: AgentTaskAddedData { task_id: id } }))
+            } else { say("added task $id") }
+            0
+        }
+        "next" => {
+            let plan = load_plan(p)?
+            if a.json {
+                emit(agent_next(p, mut plan)?)
+                0
+            } else {
+                show_next(p, mut plan, t.version, a.budget)?
+            }
+        }
+        "inspect" => {
+            if rest.is_empty() || !is_digits(first) { fail Fail { msg: "usage: borch inspect TASK_ID [--json]" } }
+            let plan = load_plan(p)?
+            let id = num(first)
+            let .Some(i) = task_index(plan, id) else { fail Fail { msg: "no task with ID $id" } }
+            if a.json { emit(agent_task(plan, i, "inspect")) }
+            else { emit("${plan.render()}\n${plan.tasks[i].title}\nrequired test: ${plan.tasks[i].proof}\nfiles: ${std.text.join(plan.tasks[i].files, ", ")}\n") }
+            0
+        }
+        "verify" => {
+            let plan = load_plan(p)?
+            let id = if first.is_empty() { 0 } else if is_digits(first) { num(first) } else { fail Fail { msg: "usage: borch verify [TASK_ID] [--json]" } }
+            let i = if id == 0 {
+                let .Some(active) = plan.active() else { fail Fail { msg: "no active task; run `borch next`" } }
+                active
+            } else {
+                let .Some(found) = task_index(plan, id) else { fail Fail { msg: "no task with ID $id" } }
+                found
+            }
+            if plan.tasks[i].state != .Active { fail Fail { msg: "task $id is not active" } }
+            let passed = verify_task(p, t, plan.tasks[i], plan.remaining() > 1, a.json)?
+            if a.json { emit(agent_verify("verify", plan.tasks[i].id, passed, false, if passed { "verification passed; task remains active" } else { "verification failed; task remains active" })) }
+            else if passed { say("verification passed; task remains active") } else { say("verification failed; task remains active") }
+            if passed { 0 } else { 1 }
+        }
+        "done" => {
+            let plan = load_plan(p)?
+            if !a.json { finish_task(p, t, mut plan, a.force, a.budget)? }
+            else {
+                if plan.active_count() != 1 { fail Fail { msg: "expected exactly one active task" } }
+                let .Some(i) = plan.active() else { fail Fail { msg: "no active task; run `borch next`" } }
+                if !a.force && task_fingerprint(p.root, plan.tasks[i]) == plan.tasks[i].mark {
+                    fail Fail { msg: "no declared task file changed; use --force only when no source change is expected" }
+                }
+                let passed = verify_task(p, t, plan.tasks[i], plan.remaining() > 1, a.json)?
+                if !passed {
+                    plan.record_failure(i)
+                    save_plan(p, plan)?
+                    emit(agent_verify("done", plan.tasks[i].id, false, false, "verification failed; task remains active or is blocked after the retry limit"))
+                    return 1
+                }
+                let id = plan.tasks[i].id
+                plan.tasks[i].state = .Done
+                save_plan(p, plan)?
+                emit(agent_verify("done", id, true, true, "task completed and saved; request the next task with borch next --json"))
+                0
+            }
+        }
+        "retry" => {
+            let plan = load_plan(p)?
+            let id = if first.is_empty() { 0 } else if is_digits(first) { num(first) } else { fail Fail { msg: "usage: borch retry [TASK_ID] [--json]" } }
+            if id > 0 && task_index(plan, id) is .None { fail Fail { msg: "no task with ID $id" } }
+            let reopened = retry_blocked(p, mut plan, id)?
+            if a.json { emit(agent_retry(reopened, id)) }
+            else { say("$reopened task(s) reopened; run `borch next`") }
+            0
+        }
+        "context" => {
+            let file = first.strip_prefix("./") ?? first.clone()
+            if !file.is_empty() && !safe_project_path(p.root, file) { fail Fail { msg: "context file must remain inside the project: $file" } }
+            if !file.is_empty() && !exists(p.path(file)) { fail Fail { msg: "no such file $file" } }
+            let text = build_context(p, t.version, file, a.budget)
+            if file.is_empty() && p.has("context") { write(p.path(".borch/context.md"), build_context(p, t.version, "", 1200))? }
+            if a.json { emit(agent_context(text)) } else { emit(text) }
+            0
+        }
+        "find" => {
+            let n = if a.limit > 0 { a.limit } else { 8 }
+            emit(find_api(p, t, std.text.join(rest, " "), n))
+            0
+        }
+        "check" => check_project(p, t, limit, false, false)?
+        "errors" => show_errors(p, t, limit)?
+        "perf" => {
+            emit(perf_report(p, t, a.bench)?)
+            0
+        }
+        _ => {
+            if a.json { emit(agent_status(p, t)) }
+            else {
+                say("${p.m.name} (blood ${t.version})")
+                for pl in catalog() {
+                    let mark = if p.has(pl.id) { "installed" } else { "available" }
+                    say("  ${pl.id}: $mark")
+                }
+            }
+            0
+        }
+    }
+}
+
+pub fn main() -> u8 needs { Io } {
+    let raw = std.os.args()
+    let json = raw.contains("--json")
+    let command = if raw.is_empty() { "setup" } else if raw[0] == "--json" { "unknown" } else { raw[0].clone() }
+    try {
+        dispatch(raw)?
+    } catch {
+        Fail { msg } => {
+            if json {
+                emit(agent_error(msg, command))
+            } else {
+                warn("borch: $msg")
+            }
+            2
+        }
+    }
+}

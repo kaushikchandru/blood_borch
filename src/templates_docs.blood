@@ -1,0 +1,204 @@
+namespace borch
+
+pub fn tpl_conventions() -> str {
+    r#"# Conventions
+
+## Layout
+- `apps/<kebab-name>/src`: programs. `main.blood` holds the entry.
+- `packages/<name>/src`: libraries. Keep `caps` as small as possible.
+- `bench/`: benchmarks, one `<module>_bench.blood` per module.
+- `tests/`: integration tests.
+
+## Names
+- Folders for apps: `kebab-case`.
+- Files, functions, fields: `snake_case`.
+- Types, variants, services: `UpperCamelCase`.
+- Namespaces: `<package>.<module>`, matching the file name.
+- Mark every item `pub` or `priv`.
+
+## Tests
+- Unit tests sit beside the code in `<module>_tests.blood` and share its namespace.
+- Integration tests live in `tests/<area>_tests.blood` with `@tag("integration")`.
+- Title each test `"<subject> <behavior>"`, lowercase, for example `"message greets by name"`.
+- Replace host services with test layers: `std.sys.MemFs`, `std.sys.Env.Test`, `std.sys.Stdio.Capture`, `std.sys.Clock.Fixed`.
+- Use `(seed: u64, mut random: std.Tape)` for properties over many inputs.
+- Run one module's tests with `blood test path/to/module.blood`.
+"#
+}
+
+pub fn tpl_lint() -> str {
+    r#"{
+  "lexicon": true
+}
+"#
+}
+
+pub fn tpl_rules() -> str {
+    r#"# Agent rules for {{NAME}}
+
+Blood {{BLOOD}}. Use only syntax valid for this version.
+
+## Workflow
+1. Start with `.borch/run context [FILE]`. Do not read whole folders.
+2. Before writing a helper, run `.borch/run find WORD` to reuse project, std or package code.
+3. After edits, run `.borch/run check`. Fix the first error it shows, then rerun.
+4. Finish only when `.borch/run check` prints `ok`.
+
+## Larger work
+For work with more than one step:
+1. Run `.borch/run plan "GOAL"`, then `.borch/run task "TITLE" --test "TEST TITLE" --file F --after N` for each small step.
+   The test must be new and must fail if the step is missing. Use `--no-test` only when behavior does not change.
+2. Run `.borch/run next`, then do only that task and write its test.
+3. Run `.borch/run done`. It verifies the work and prints the next task.
+4. If it says stopped, ask the user. Do not run `retry` or `--force` on your own.
+
+## Save tokens
+- Read signatures with `blood map --sig FILE` before opening a file body.
+- Read one definition with `blood show --docs NAME`.
+- Look up one topic with `blood guide TOPIC`. Never load all guides.
+- Do not run `blood --json` directly; its output is large. Use `.borch/run`.
+- Do not open `package.lock`, `dist/` or `.borch/local/`.
+- Keep replies short: what changed and the check result.
+
+## Write good Blood
+- Follow `docs/conventions.md` when present.
+- Keep logic pure in `packages/`; wire host services in `apps/`.
+- Declare the narrowest `needs` and `fails`. Name each failure in `catch`.
+- Borrow by default. Use `get_view` over `get`, and `move` over `clone`.
+- Model states with enums instead of groups of booleans.
+- Add or update a test in `<module>_tests.blood` for each behavior change.
+- Add packages with `blood pkg add NAME`, then `blood pkg lock`.
+- Do not widen `caps` or add `grants` without saying why.
+"#
+}
+
+pub fn tpl_rules_perf() -> str {
+    r#"
+## Performance
+- Run `.borch/run perf` after changing hot code.
+- Measure with `blood bench` before and after an optimization.
+- Guard allocation-free paths with a `@budget(max_heap_allocs: 0)` test wrapper.
+"#
+}
+
+pub fn tpl_cursor_rule() -> str {
+    r#"---
+description: Blood workflow and token budget
+alwaysApply: true
+---
+Follow AGENTS.md. Start with `.borch/run context [FILE]`, reuse code via `.borch/run find WORD`, and verify with `.borch/run check`.
+"#
+}
+
+pub fn tpl_claude() -> str {
+    "@AGENTS.md\n"
+}
+
+pub fn tpl_perf_doc() -> str {
+    r#"# Performance
+
+- Run `.borch/run perf` for a short report on copies, complexity and hot spots.
+- Run `.borch/run perf --bench` to include benchmark timings.
+- Benchmarks are `pub fn bench_<name>(mut b: std.perf.Bencher) -> u64` in `bench/<module>_bench.blood`.
+- Compare changes: `blood bench --save before`, edit, then `blood bench --compare before`.
+- Profile the program: `blood profile {{ENTRY}} --lines` or `--alloc`.
+- Guard allocation-free code with a `@budget(max_heap_allocs: 0)` test wrapper.
+- Build releases with `blood build {{ENTRY}} --release`.
+"#
+}
+
+pub fn tpl_bench() -> str {
+    r#"namespace {{NS}}.core.bench
+
+pub fn bench_message(mut b: std.perf.Bencher) -> u64 {
+    let total: u64 = 0
+    while b.step() {
+        total += {{NS}}.core.greeting.message("{{NAME}}").len()
+    }
+    total
+}
+"#
+}
+
+pub fn tpl_budget_tests() -> str {
+    r#"namespace {{NS}}.core.greeting
+
+@budget(max_heap_allocs: 0)
+priv fn message_in_budget() -> u64 { message("a").len() }
+
+test "message allocates nothing for short names" {
+    assert message_in_budget() == 13
+}
+"#
+}
+
+pub fn tpl_vscode_extensions() -> str {
+    r#"{
+  "recommendations": ["anomalyco.blood"]
+}
+"#
+}
+
+pub fn tpl_vscode_settings() -> str {
+    r#"{
+  "files.associations": { "*.blood": "blood" },
+  "files.exclude": { ".blood": true },
+  "search.exclude": { "dist": true, ".borch/local": true }
+}
+"#
+}
+
+pub fn tpl_vscode_tasks() -> str {
+    r#"{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "blood check",
+      "type": "process",
+      "command": "blood",
+      "args": ["check", "--all-errors", "--no-color"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": {
+        "owner": "blood",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^\\[\\w+\\] rejected (\\w+): (.*) at ([^\\s]+\\.blood):(\\d+):(\\d+)",
+          "code": 1,
+          "message": 2,
+          "file": 3,
+          "line": 4,
+          "column": 5
+        }
+      }
+    },
+    {
+      "label": "blood lint",
+      "type": "process",
+      "command": "blood",
+      "args": ["lint", "--no-color"],
+      "problemMatcher": {
+        "owner": "blood-lint",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^([^\\s]+\\.blood):(\\d+):(\\d+): (\\w+) lint\\[(\\w+)\\] (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
+    },
+    {
+      "label": "blood test",
+      "type": "process",
+      "command": "blood",
+      "args": ["test", "--no-color"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    }
+  ]
+}
+"#
+}

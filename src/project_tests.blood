@@ -1,0 +1,36 @@
+namespace borch
+
+test "kebab normalizes folder names" {
+    assert kebab("MyShop") == "my-shop"
+    assert kebab("my_shop 2") == "my-shop-2"
+    assert kebab("9lives") == "app-9lives"
+    assert kebab("!!!") == "blood-app"
+}
+
+test "namespace_for avoids reserved names" {
+    assert namespace_for("my-shop") == "my_shop"
+    assert namespace_for("test") == "test_app"
+}
+
+test "manifest_field reads quoted values" {
+    assert manifest_field("Package {\n    name: \"app\"\n}", "name") == "app"
+}
+
+test "signature keeps effect rows" {
+    assert signature("pub fn main() -> u8 needs { A, B } fails { E } {") == "pub fn main() -> u8 needs { A, B } fails { E }"
+}
+
+test "fit respects the token budget" {
+    let text = "a line of context\n".repeat(200)
+    assert tokens(fit(text, 100)) <= 100
+}
+
+test "file_conventions flags inline tests" {
+    let got = file_conventions("src/app.blood", "test \"Works\" {}\n")
+    assert got.len() == 2
+}
+
+test "copy_hints flags clones in loops" {
+    let got = copy_hints("a.blood", "for x in xs {\n    let y = x.clone()\n}\nlet z = w.clone()\n")
+    assert got.len() == 1
+}

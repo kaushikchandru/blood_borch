@@ -1,0 +1,61 @@
+namespace borch
+
+/// One feature the orchestrator can install into a project.
+pub struct Plugin {
+    pub id: str
+    pub question: str
+    pub deps: Vec<str> = []
+    pub required: bool = false
+}
+
+/// Every plugin, in install order. Dependencies come before their dependents.
+pub fn catalog() -> Vec<Plugin> {
+    [
+        Plugin { id: "structure", question: "Create the project and folder structure?", required: true }
+        Plugin { id: "editor", question: "Install the Blood editor plugin and editor settings?", deps: ["structure"] }
+        Plugin { id: "naming", question: "Apply naming and test conventions?", deps: ["structure"] }
+        Plugin { id: "context", question: "Add compact project context for AI agents?", deps: ["structure"] }
+        Plugin { id: "errors", question: "Add a separate error view that points to the code?", deps: ["structure"] }
+        Plugin { id: "perf", question: "Add performance checks and a benchmark?", deps: ["structure"] }
+        Plugin { id: "rules", question: "Add AI agent rules that keep token use low?", deps: ["context", "errors"] }
+        Plugin { id: "deploy", question: "Create a CI and deployment pipeline?", deps: ["structure"] }
+    ]
+}
+
+pub fn plugin_index(all: Vec<Plugin>, id: str) -> Option<u64> {
+    all.find_index { p => p.id == id }
+}
+
+/// Returns `chosen` plus every plugin they require, in install order.
+pub fn resolve_plugins(all: Vec<Plugin>, chosen: Vec<str>) -> Vec<str> {
+    let want: Set<str> = []
+    let todo = chosen.clone()
+    while todo.len() > 0 {
+        let id = todo.pop() ?? ""
+        if want.contains(id) { continue }
+        if plugin_index(all, id) is .Some(i) {
+            want.insert(id.clone())
+            for r in all[i].deps { todo.push(r.clone()) }
+        }
+    }
+    [p.id.clone() for p in all if want.contains(p.id)]
+}
+
+/// Asks about each plugin that is not installed yet and returns the full set to install.
+pub fn choose_plugins(mut p: Prompt, installed: Vec<str>) -> Vec<str> needs { std.sys.Stdio } fails { Fail } {
+    let all = catalog()
+    let chosen = installed.clone()
+    for pl in all {
+        if installed.contains(pl.id) { continue }
+        if pl.required {
+            chosen.push(pl.id.clone())
+            continue
+        }
+        if p.ask(pl.question, true)? { chosen.push(pl.id.clone()) }
+    }
+    let full = resolve_plugins(all, chosen)
+    for id in full {
+        if !chosen.contains(id) { say("Also installing $id, which another plugin deps.") }
+    }
+    full
+}
