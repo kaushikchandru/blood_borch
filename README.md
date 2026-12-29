@@ -191,3 +191,5 @@ Blood Borch runs local toolchain commands and reads or writes project files. Tre
 ## License
 
 Blood Borch is released under the [MIT License](LICENSE).
+
+[![Listed on blood.so](https://blood.so/badges/kaushikchandru--blood_borch.svg)](https://blood.so/project/kaushikchandru--blood_borch/?utm_source=github&utm_medium=badge)
