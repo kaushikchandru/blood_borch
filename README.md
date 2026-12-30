@@ -1,5 +1,7 @@
 # Blood Borch
 
+[![BloodPkg](https://bloodpkg.org/badge/kaushikchandru/blood_borch.svg)](https://bloodpkg.org/pkg/kaushikchandru/blood_borch/)
+
 **Blood Borch (`borch`) is the AI development orchestrator for the [Blood programming language](https://blood-lang.org/).** It helps developers and coding agents set up a Blood project, understand the codebase, find existing APIs, plan focused changes, and verify work before calling it done.
 
 Blood Borch runs locally. It does not call an AI model, so you can use it with Cursor, Claude, ChatGPT, Copilot, or any agent that can run terminal commands.
